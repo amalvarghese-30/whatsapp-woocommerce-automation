@@ -164,6 +164,22 @@ foreach ($args as $arg) {
 }
 
 $heartbeatFile = $root . '/var/worker-heartbeat.json';
+$lockFile = $root . '/var/worker.lock';
+if (!is_dir($root . '/var')) {
+    @mkdir($root . '/var', 0750, true);
+}
+$lockHandle = @fopen($lockFile, 'c+');
+if (!is_resource($lockHandle) || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+    echo json_encode(['ok' => true, 'skipped' => 'already_running', 'time' => date(DATE_ATOM)]) . PHP_EOL;
+    exit(0);
+}
+register_shutdown_function(static function () use ($lockHandle): void {
+    if (is_resource($lockHandle)) {
+        @flock($lockHandle, LOCK_UN);
+        @fclose($lockHandle);
+    }
+});
+
 $writeHeartbeat = static function (int $processed, string $state = 'running') use ($heartbeatFile): void {
     $tmp = $heartbeatFile . '.tmp';
     $data = [
