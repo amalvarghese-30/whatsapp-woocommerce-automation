@@ -25,11 +25,18 @@ final class Publisher
         if (!Settings::directPublish()) {
             return;
         }
-        Database::update($ref, ['status' => 'PROCESSING', 'error' => '']);
-        $result = self::publish($row);
-        if (($result['ok'] ?? false) !== true) {
-            // publish() already marks FAILED and logs; keep it.
+        if (!Database::claimForPublish($ref)) {
             return;
+        }
+
+        try {
+            $fresh = Database::find($ref);
+            if ($fresh === null) {
+                return;
+            }
+            self::publish($fresh);
+        } finally {
+            Database::releasePublishLock($ref);
         }
     }
 
@@ -137,7 +144,8 @@ final class Publisher
         }
         $updatePayload = $payload;
         $updatePayload['image_ids'] = $imageIds;
-        $updatePayload['images'] = $images;
+        // Only fall back to uploading raw image bytes when no attachment IDs exist yet.
+        $updatePayload['images'] = $imageIds === [] ? $images : [];
 
         try {
             $service = new ProductService(

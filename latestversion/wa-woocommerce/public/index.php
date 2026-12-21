@@ -156,9 +156,16 @@ $app->post('/webhook', function ($request, $response) use ($appSecret, $logger) 
 
     $handler = services()->handler();
 
-    // Acknowledge fast, then keep processing: Meta times out slow webhooks and
-    // would re-deliver (duplicates are idempotent, but fast ack avoids retries).
+    // Acknowledge fast: persist the webhook payload durably first.
     $handler->enqueueWebhook($payload);
+
+    // True async mode: when INGESTION_ASYNC=true, return 200 immediately and
+    // let the independent CLI worker (bin/tick.php) or cron POST /tick drain jobs.
+    if (env_value('INGESTION_ASYNC', 'false') === 'true') {
+        $response->getBody()->write('{"ok":true,"queued":true}');
+
+        return $response->withStatus(200)->withHeader('Content-Type', 'application/json');
+    }
 
     if (function_exists('fastcgi_finish_request')) {
         http_response_code(200);
@@ -320,6 +327,8 @@ function services(): object
                 'cms_mode' => $env('CMS_MODE', 'false') === 'true',
                 'ingestion_enabled' => $env('INGESTION_ENABLED', 'true') === 'true',
                 'ingestion_async' => $env('INGESTION_ASYNC', 'false') === 'true',
+                'cms_media_concurrency' => (int) $env('CMS_MEDIA_CONCURRENCY', '3'),
+                'ingestion_max_retries' => (int) $env('INGESTION_MAX_RETRIES', '8'),
                 'free_sender_on_analysis' => $env('FREE_SENDER_ON_ANALYSIS', 'true') === 'true',
                 'margin_mode' => $env('MARGIN_MODE', 'false') === 'true',
                 'cms_url' => $cmsUrl,

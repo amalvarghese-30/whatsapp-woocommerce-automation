@@ -32,6 +32,7 @@ final class Settings
                 'max_tokens' => 1200,
             ],
             'audit_retention' => 365,
+            'publish_delay_seconds' => 300,
             'seed_version' => 1,
             'prompt_version' => self::PROMPT_VERSION,
         ];
@@ -52,6 +53,7 @@ final class Settings
             'custom_prompts' => self::sanitizeCustomPrompts($saved['custom_prompts'] ?? []),
             'model' => self::sanitizeModel($saved['model'] ?? $defaults['model']),
             'audit_retention' => max(0, min(3650, (int) ($saved['audit_retention'] ?? $defaults['audit_retention']))),
+            'publish_delay_seconds' => max(0, min(86400, (int) ($saved['publish_delay_seconds'] ?? $defaults['publish_delay_seconds']))),
             'seed_version' => max(0, (int) ($saved['seed_version'] ?? $defaults['seed_version'])),
             'prompt_version' => max(0, (int) ($saved['prompt_version'] ?? $defaults['prompt_version'])),
         ];
@@ -92,6 +94,7 @@ final class Settings
                 'max_tokens' => $post('model_max_tokens'),
             ],
             'audit_retention' => $post('audit_retention'),
+            'publish_delay_seconds' => $post('publish_delay_seconds') !== '' ? $post('publish_delay_seconds') : (string) self::publishDelaySeconds(),
         ]);
     }
 
@@ -146,6 +149,13 @@ final class Settings
     public static function setDirectPublish(bool $enabled): void
     {
         update_option(self::DIRECT_PUBLISH_OPTION, $enabled ? 1 : 0, false);
+    }
+
+    public static function publishDelaySeconds(): int
+    {
+        $settings = self::get();
+
+        return max(0, min(86400, (int) ($settings['publish_delay_seconds'] ?? 300)));
     }
 
     private static function seedRules(): array
@@ -234,6 +244,7 @@ final class Settings
             'custom_prompts' => self::sanitizeCustomPrompts($input['custom_prompts'] ?? []),
             'model' => self::sanitizeModel($input['model'] ?? []),
             'audit_retention' => max(0, min(3650, (int) ($input['audit_retention'] ?? $defaults['audit_retention']))),
+            'publish_delay_seconds' => max(0, min(86400, (int) ($input['publish_delay_seconds'] ?? $defaults['publish_delay_seconds']))),
             'seed_version' => max(0, (int) ($input['seed_version'] ?? 1)),
             'prompt_version' => max(0, (int) ($input['prompt_version'] ?? self::PROMPT_VERSION)),
         ];

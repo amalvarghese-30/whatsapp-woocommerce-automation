@@ -169,8 +169,9 @@ final class Rest
             ], 200);
         }
         if ($status === 'PROCESSING') {
+            $delay = Settings::publishDelaySeconds();
             if (!wp_next_scheduled('wa_cms_publish_submission', [$ref])) {
-                wp_schedule_single_event(time() + 5, 'wa_cms_publish_submission', [$ref]);
+                wp_schedule_single_event(time() + $delay, 'wa_cms_publish_submission', [$ref]);
             }
             return new WP_REST_Response([
                 'ok' => true,
@@ -179,6 +180,7 @@ final class Rest
                 'direct_publish' => true,
                 'status' => 'PROCESSING',
                 'queued' => true,
+                'delay_seconds' => $delay,
                 'ref' => $ref,
             ], 200);
         }
@@ -194,12 +196,13 @@ final class Rest
             ], 200);
         }
 
+        $delay = Settings::publishDelaySeconds();
         Database::update($ref, ['status' => 'PROCESSING', 'error' => '']);
-        Database::log($ref, 'auto_publish_queued', 'Direct publish enabled; queued for background publish', 'system');
+        Database::log($ref, 'auto_publish_queued', 'Direct publish enabled; scheduled in ' . $delay . 's', 'system');
         if (!wp_next_scheduled('wa_cms_publish_submission', [$ref])) {
-            wp_schedule_single_event(time() + 5, 'wa_cms_publish_submission', [$ref]);
+            wp_schedule_single_event(time() + $delay, 'wa_cms_publish_submission', [$ref]);
         }
-        // Also attempt inline when running in a non-web/CLI context fallback? Keep fast path.
+
         return new WP_REST_Response([
             'ok' => true,
             'published' => false,
@@ -207,27 +210,8 @@ final class Rest
             'direct_publish' => true,
             'status' => 'PROCESSING',
             'queued' => true,
+            'delay_seconds' => $delay,
             'ref' => $ref,
-        ], 200);
-        if (($result['ok'] ?? false) === true) {
-            return new WP_REST_Response([
-                'ok' => true,
-                'published' => true,
-                'already_published' => false,
-                'direct_publish' => true,
-                'status' => 'PUBLISHED',
-                'product_id' => (int) ($result['product_id'] ?? 0),
-                'permalink' => (string) ($result['permalink'] ?? ''),
-            ], 200);
-        }
-
-        return new WP_REST_Response([
-            'ok' => false,
-            'published' => false,
-            'already_published' => false,
-            'direct_publish' => true,
-            'status' => 'FAILED',
-            'error' => (string) ($result['message'] ?? 'publish failed'),
         ], 200);
     }
 
@@ -262,16 +246,30 @@ final class Rest
             return new WP_REST_Response(['ok' => false, 'error' => 'mime does not match payload bytes'], 400);
         }
 
+        $checksum = strtolower(trim((string) ($json['checksum'] ?? '')));
+        if ($checksum !== '' && preg_match('/^[a-f0-9]{64}$/', $checksum) !== 1) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'invalid checksum'], 400);
+        }
+        if ($checksum !== '' && !hash_equals($checksum, hash('sha256', $base64))) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'checksum mismatch'], 400);
+        }
+        if ($checksum === '') {
+            $checksum = hash('sha256', $base64);
+        }
+        $attachmentId = !empty($json['attachment_id']) ? (int) $json['attachment_id'] : 0;
+
         $ok = Database::addMedia($ref, $type, $name, $mime, $base64, [
             'sort_order' => (int) ($json['sort_order'] ?? 0),
             'is_primary' => !empty($json['is_primary']) ? 1 : 0,
             'include_in_product' => array_key_exists('include_in_product', $json) ? !empty($json['include_in_product']) : true,
+            'checksum' => $checksum,
+            'attachment_id' => $attachmentId > 0 ? $attachmentId : null,
         ]);
         if (!$ok) {
             return new WP_REST_Response(['ok' => false, 'error' => 'could not store media'], 500);
         }
 
-        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type], 201);
+        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type, 'checksum' => $checksum], 201);
     }
 
     public static function mediaChunk(WP_REST_Request $request): WP_REST_Response
@@ -294,10 +292,15 @@ final class Rest
             preg_match('/^[a-f0-9]{64}$/', $uploadId) !== 1
             || $chunkTotal < 1 || $chunkTotal > 256
             || $chunkIndex < 0 || $chunkIndex >= $chunkTotal
-            || $base64 === '' || strlen($base64) > 1500000
+            || $base64 === '' || strlen($base64) > 2500000
             || preg_match('/^[A-Za-z0-9+\/]+={0,2}$/', $base64) !== 1
         ) {
             return new WP_REST_Response(['ok' => false, 'error' => 'invalid payload'], 400);
+        }
+
+        $chunkChecksum = strtolower(trim((string) ($json['chunk_checksum'] ?? '')));
+        if ($chunkChecksum !== '' && (preg_match('/^[a-f0-9]{64}$/', $chunkChecksum) !== 1 || !hash_equals($chunkChecksum, hash('sha256', $base64)))) {
+            return new WP_REST_Response(['ok' => false, 'error' => 'chunk checksum mismatch'], 400);
         }
 
         $type = (string) ($json['type'] ?? 'image');
@@ -310,6 +313,7 @@ final class Rest
         if ($dir === '' || !wp_mkdir_p($dir)) {
             return new WP_REST_Response(['ok' => false, 'error' => 'could not store media'], 500);
         }
+        self::protectChunkDir($dir);
 
         $written = @file_put_contents(self::chunkPath($ref, $uploadId, $chunkIndex), $base64, LOCK_EX);
         if ($written === false || $written !== strlen($base64)) {
@@ -324,9 +328,21 @@ final class Rest
         for ($index = 0; $index < $chunkTotal; $index++) {
             $path = self::chunkPath($ref, $uploadId, $index);
             if (!is_file($path)) {
+                self::removeChunks($ref, $uploadId, $chunkTotal);
+
                 return new WP_REST_Response(['ok' => false, 'error' => 'missing chunks'], 409);
             }
             $assembled .= (string) file_get_contents($path);
+        }
+
+        $checksum = strtolower(trim((string) ($json['checksum'] ?? '')));
+        if ($checksum !== '' && (preg_match('/^[a-f0-9]{64}$/', $checksum) !== 1 || !hash_equals($checksum, hash('sha256', $assembled)))) {
+            self::removeChunks($ref, $uploadId, $chunkTotal);
+
+            return new WP_REST_Response(['ok' => false, 'error' => 'checksum mismatch'], 400);
+        }
+        if ($checksum === '') {
+            $checksum = hash('sha256', $assembled);
         }
 
         $binary = base64_decode($assembled, true);
@@ -336,17 +352,20 @@ final class Rest
             return new WP_REST_Response(['ok' => false, 'error' => 'invalid payload'], 400);
         }
 
+        $attachmentId = !empty($json['attachment_id']) ? (int) $json['attachment_id'] : 0;
         $ok = Database::addMedia($ref, $type, $name, $mime, $assembled, [
             'sort_order' => (int) ($json['sort_order'] ?? 0),
             'is_primary' => !empty($json['is_primary']) ? 1 : 0,
             'include_in_product' => array_key_exists('include_in_product', $json) ? !empty($json['include_in_product']) : true,
+            'checksum' => $checksum,
+            'attachment_id' => $attachmentId > 0 ? $attachmentId : null,
         ]);
         self::removeChunks($ref, $uploadId, $chunkTotal);
         if (!$ok) {
             return new WP_REST_Response(['ok' => false, 'error' => 'could not store media'], 500);
         }
 
-        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type, 'chunks' => $chunkTotal], 201);
+        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type, 'chunks' => $chunkTotal, 'checksum' => $checksum], 201);
     }
 
     public static function mimeMatchesBytes(string $binary, string $mime): bool
@@ -380,6 +399,18 @@ final class Rest
         }
 
         return trailingslashit($basedir) . 'wa-cms-chunks';
+    }
+
+    private static function protectChunkDir(string $dir): void
+    {
+        $htaccess = $dir . '/.htaccess';
+        if (!is_file($htaccess)) {
+            @file_put_contents($htaccess, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n", LOCK_EX);
+        }
+        $index = $dir . '/index.php';
+        if (!is_file($index)) {
+            @file_put_contents($index, "<?php // Silence is golden.\n", LOCK_EX);
+        }
     }
 
     private static function chunkPath(string $ref, string $uploadId, int $index): string

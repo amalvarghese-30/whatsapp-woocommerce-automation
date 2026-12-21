@@ -82,6 +82,11 @@ class Handler
     /** Letters A–M are free: N is NONE and S selects the branch. */
     private const CATEGORY_QUICK_MAX = 13;
 
+    private const INGESTION_MAX_RETRIES = 8;
+    private const INGESTION_BACKOFF_BASE_SECONDS = 5;
+    private const INGESTION_BACKOFF_MAX_SECONDS = 600;
+    private const DEFAULT_CMS_MEDIA_CONCURRENCY = 3;
+
     /** Wait for the burst to stop before sending the media count. */
     private int $ackDebounceSeconds;
 
@@ -119,6 +124,8 @@ class Handler
     private int $pickerTtl = 3600;
     private int $mediaTtlSeconds = 259200; // 72h
     private bool $freeSenderOnAnalysis = true;
+    private int $cmsMediaConcurrency = self::DEFAULT_CMS_MEDIA_CONCURRENCY;
+    private int $ingestionMaxRetries = self::INGESTION_MAX_RETRIES;
 
     /** Parent categories offered by their number in the first picker message. */
     private array $categoryRoots = self::CATEGORY_PARENTS;
@@ -217,6 +224,8 @@ class Handler
         $this->cmsMode = (bool) ($config['cms_mode'] ?? false);
         $this->ingestionEnabled = (bool) ($config['ingestion_enabled'] ?? true);
         $this->ingestionAsync = (bool) ($config['ingestion_async'] ?? false);
+        $this->cmsMediaConcurrency = max(1, min(8, (int) ($config['cms_media_concurrency'] ?? self::DEFAULT_CMS_MEDIA_CONCURRENCY)));
+        $this->ingestionMaxRetries = max(1, min(50, (int) ($config['ingestion_max_retries'] ?? self::INGESTION_MAX_RETRIES)));
         $this->freeSenderOnAnalysis = (bool) ($config['free_sender_on_analysis'] ?? false);
         $this->marginMode = (bool) ($config['margin_mode'] ?? false);
         $this->cmsUrl = rtrim((string) ($config['cms_url'] ?? ''), '/');
@@ -3605,8 +3614,10 @@ class Handler
 
         // Persist a self-contained job and free the sender at once.
         $this->enqueueIngestionJob($from, $data);
-        // Keep synchronous test/dev behavior; cron /tick is the durable worker.
-        $this->drainJobs();
+        // Only drain inline when async worker mode is disabled (dev/tests/legacy).
+        if (!$this->ingestionAsync) {
+            $this->drainJobs();
+        }
     }
 
     /**
@@ -3792,7 +3803,7 @@ class Handler
             if ($notify) {
                 $checkpoint['failure_notified'] = true;
             }
-            $checkpoint['next_at'] = time() + 5;
+            $checkpoint['next_at'] = time() + self::ingestionBackoffSeconds($failures);
             $checkpoint['last_error'] = $reason;
             $fresh['ingestion'] = $checkpoint;
             $fresh['state'] = Conversation::STATE_INGESTING;
@@ -3825,16 +3836,26 @@ class Handler
         return $fresh;
     }
 
+    private static function ingestionBackoffSeconds(int $failures): int
+    {
+        $exp = max(0, min(8, $failures - 1));
+        return min(self::INGESTION_BACKOFF_MAX_SECONDS, self::INGESTION_BACKOFF_BASE_SECONDS * (2 ** $exp));
+    }
+
     /**
-     * Run the resumable Woo-draft → CMS-intake → media → finalize pipeline on a
-     * self-contained $data snapshot. Each completed step is flushed through
-     * $persist($data), so either the live conversation (sync) or a job record
-     * (async) can resume after a crash. Returns the updated $data.
+     * Run the resumable pipeline on a self-contained $data snapshot.
+     *
+     * When CMS mode is active, the CMS owns media upload and WooCommerce product
+     * creation/publishing (eliminating duplicate WordPress uploads). In legacy
+     * hybrid mode, any WP attachment IDs returned from draft creation are
+     * forwarded to the CMS so Publisher reuses them instead of re-uploading.
      *
      * @param callable(array): void $persist
      */
     private function runIngestionSteps(string $from, array $data, array $ingestion, callable $persist): array
     {
+        $pipelineStart = microtime(true);
+        $metrics = is_array($ingestion['metrics'] ?? null) ? $ingestion['metrics'] : [];
         $submissionId = trim((string) ($ingestion['submission_id'] ?? ($data['submission_id'] ?? $data['ref'] ?? '')));
         $ref = (string) ($ingestion['ref'] ?? strtoupper(substr($submissionId, 0, 8)));
         $ingestion['ref'] = $ref;
@@ -3842,12 +3863,16 @@ class Handler
         $data['ref'] = $ref;
         $data['ingestion'] = $ingestion;
 
-        if (!is_array($ingestion['woo'] ?? null) || (int) ($ingestion['woo']['id'] ?? 0) <= 0) {
+        // Authoritative single-upload rule: when CMS mode is active, skip creating
+        // a WooCommerce draft and uploading images here — let CMS do it once.
+        if (!$this->cmsMode && (!is_array($ingestion['woo'] ?? null) || (int) ($ingestion['woo']['id'] ?? 0) <= 0)) {
             if (count((array) ($data['images'] ?? [])) === 0) {
                 throw new \RuntimeException('at least one product photo is required');
             }
+            $t0 = microtime(true);
             $payload = $this->productPayload($from, $data);
             $result = $this->products->createProduct($payload, (array) $data['images'], 'draft', $submissionId);
+            $metrics['woo_draft_ms'] = (int) round((microtime(true) - $t0) * 1000);
             $wooId = (int) ($result['id'] ?? 0);
             if ($wooId <= 0) {
                 throw new \RuntimeException('WooCommerce did not return a draft id');
@@ -3857,13 +3882,17 @@ class Handler
                 'status' => (string) ($result['status'] ?? 'draft'),
                 'permalink' => (string) ($result['permalink'] ?? ''),
                 'reconciled' => (bool) ($result['reconciled'] ?? false),
+                'media_ids' => array_values(array_map('intval', (array) ($result['media_ids'] ?? []))),
             ];
+            $ingestion['metrics'] = $metrics;
             $data['ingestion'] = $ingestion;
             $persist($data);
             $this->log->info('ingestion_woo_draft_created', [
                 'corr' => Logger::correlationId($from),
                 'submission_id' => $submissionId,
                 'woo_id' => $wooId,
+                'duration_ms' => $metrics['woo_draft_ms'],
+                'media_ids_count' => count($ingestion['woo']['media_ids']),
             ]);
         }
 
@@ -3871,45 +3900,83 @@ class Handler
             if ($this->cms === null) {
                 throw new \RuntimeException('CMS not configured');
             }
+            $t0 = microtime(true);
             $payload = $this->cmsIntakePayload($from, $data);
             $payload['ref'] = $ref;
+            $wooId = (int) ($ingestion['woo']['id'] ?? 0);
+            if ($wooId > 0) {
+                $payload['woo_product_id'] = $wooId;
+                $payload['woo_draft_id'] = $wooId;
+            }
             $result = $this->cms->intake($payload);
+            $metrics['intake_ms'] = (int) round((microtime(true) - $t0) * 1000);
             if (($result['ok'] ?? false) !== true) {
                 throw new \RuntimeException(trim((string) ($result['error'] ?? 'unknown CMS error')));
             }
             $ingestion['intake_done'] = true;
+            $ingestion['metrics'] = $metrics;
             $data['ingestion'] = $ingestion;
             $persist($data);
             $this->log->info('ingestion_intake_done', [
                 'corr' => Logger::correlationId($from),
                 'ref' => $ref,
+                'duration_ms' => $metrics['intake_ms'],
             ]);
         }
 
         $done = is_array($ingestion['media_done'] ?? null) ? $ingestion['media_done'] : [];
+        $knownMediaIds = array_values(array_map('intval', (array) ($ingestion['woo']['media_ids'] ?? [])));
+        $imageIndex = 0;
+        $pending = [];
         foreach ($this->ingestionMediaEntries($data) as $entry) {
+            $checksum = hash('sha256', $entry['base64']);
             $key = hash('sha256', $entry['type'] . "\0" . $entry['name'] . "\0" . $entry['base64']);
+            $entry['checksum'] = $checksum;
+            if (($entry['type'] ?? '') === 'image') {
+                if (isset($knownMediaIds[$imageIndex]) && $knownMediaIds[$imageIndex] > 0) {
+                    $entry['attachment_id'] = $knownMediaIds[$imageIndex];
+                }
+                $imageIndex++;
+            }
             if (isset($done[$key])) {
                 continue;
             }
+            $pending[$key] = $entry;
+        }
+
+        if ($pending !== []) {
             if ($this->cms === null) {
                 throw new \RuntimeException('CMS not configured');
             }
-            $result = $this->cms->media($ref, $entry);
-            if (($result['ok'] ?? false) !== true) {
-                throw new \RuntimeException(trim((string) ($result['error'] ?? $entry['type'] . ' upload failed')));
+            $t0 = microtime(true);
+            $results = $this->cms->mediaBatch($ref, $pending, $this->cmsMediaConcurrency);
+            $metrics['media_transfer_ms'] = (int) ($metrics['media_transfer_ms'] ?? 0) + (int) round((microtime(true) - $t0) * 1000);
+            $metrics['media_count'] = count($done) + count(array_filter($results, static fn (array $r): bool => ($r['ok'] ?? false) === true));
+            $firstError = '';
+            foreach ($results as $key => $result) {
+                if (($result['ok'] ?? false) === true) {
+                    $done[$key] = time();
+                } elseif ($firstError === '') {
+                    $firstError = trim((string) ($result['error'] ?? ($pending[$key]['type'] ?? 'media') . ' upload failed'));
+                }
             }
-            $done[$key] = time();
             $ingestion['media_done'] = $done;
+            $ingestion['metrics'] = $metrics;
             $data['ingestion'] = $ingestion;
             $persist($data);
+            if ($firstError !== '') {
+                throw new \RuntimeException($firstError);
+            }
         }
 
         if (empty($ingestion['finalize_done'])) {
             if ($this->cms === null) {
                 throw new \RuntimeException('CMS not configured');
             }
+            $t0 = microtime(true);
             $finalize = $this->cms->finalize($ref);
+            $metrics['finalize_ms'] = (int) round((microtime(true) - $t0) * 1000);
+            $metrics['total_ms'] = (int) round((microtime(true) - $pipelineStart) * 1000);
             $status = strtoupper((string) ($finalize['status'] ?? ''));
             if (($finalize['ok'] ?? false) !== true && !self::cmsFinalizeTerminal($finalize)) {
                 throw new \RuntimeException(trim((string) ($finalize['error'] ?? 'CMS finalize failed')));
@@ -3920,6 +3987,7 @@ class Handler
             $ingestion['publish_error'] = mb_substr((string) ($finalize['error'] ?? ''), 0, 300);
             $ingestion['publish_product_id'] = (int) ($finalize['product_id'] ?? 0);
             $ingestion['publish_permalink'] = (string) ($finalize['permalink'] ?? '');
+            $ingestion['metrics'] = $metrics;
             $data['ingestion'] = $ingestion;
             $persist($data);
             $this->log->info('ingestion_finalize_done', [
@@ -3927,6 +3995,7 @@ class Handler
                 'ref' => $ref,
                 'status' => $status,
                 'published' => $ingestion['published'],
+                'metrics' => $metrics,
             ]);
         }
 
@@ -3952,7 +4021,7 @@ class Handler
             if ((int) ($job['next_at'] ?? 0) > time()) {
                 continue;
             }
-            if ($kind === 'awaiting_input') {
+            if ($kind === 'awaiting_input' || $kind === 'dead_letter') {
                 continue;
             }
             $ok = $kind === 'analyze' ? $this->processAnalysisJob($ref) : $this->processIngestionJob($ref);
@@ -4199,19 +4268,33 @@ class Handler
                 $firstErrorAt = time();
             }
             $notify = empty($ingestion['failure_notified']) && (time() - $firstErrorAt) >= self::INGESTION_NOTIFY_AFTER_SECONDS;
+            $deadLetter = $failures >= $this->ingestionMaxRetries;
             $ingestion['failure_count'] = $failures;
             $ingestion['first_error_at'] = $firstErrorAt;
-            $ingestion['next_at'] = time() + 5;
+            $ingestion['next_at'] = $deadLetter ? 0 : time() + self::ingestionBackoffSeconds($failures);
             $ingestion['last_error'] = $reason;
+            if ($deadLetter) {
+                $ingestion['dead_letter_at'] = time();
+                $job['kind'] = 'dead_letter';
+                $notify = empty($ingestion['failure_notified']);
+            }
             if ($notify) {
                 $ingestion['failure_notified'] = true;
             }
             $data['ingestion'] = $ingestion;
             $job['data'] = $data;
+            $job['attempts'] = $failures;
             $job['next_at'] = $ingestion['next_at'];
             $job['updated_at'] = time();
             $job['last_error'] = $reason;
             $this->store->set('job:' . $ref, $job);
+            if ($deadLetter) {
+                $this->log->error('ingestion_job_dead_letter', [
+                    'ref' => $ref,
+                    'attempts' => $failures,
+                    'error' => $reason,
+                ]);
+            }
             if ($notify && $from !== '') {
                 try {
                     $this->sendText($from, Messages::t('ingestion_failure', ['reason' => $reason]));

@@ -6,7 +6,7 @@ namespace WACMS;
 
 final class Database
 {
-    public const SCHEMA_VERSION = 4;
+    public const SCHEMA_VERSION = 5;
 
     public static function submissionsTable(): string
     {
@@ -79,6 +79,8 @@ final class Database
             description_version int(11) unsigned NOT NULL DEFAULT 0,
             title_version int(11) unsigned NOT NULL DEFAULT 0,
             published_at datetime DEFAULT NULL,
+            publish_lock_token varchar(64) NOT NULL DEFAULT '',
+            publish_locked_at datetime DEFAULT NULL,
             raw_text longtext,
             analysis longtext,
             error longtext,
@@ -102,6 +104,7 @@ final class Database
             type varchar(16) NOT NULL,
             name varchar(255) NOT NULL DEFAULT '',
             mime varchar(128) NOT NULL DEFAULT '',
+            checksum varchar(64) NOT NULL DEFAULT '',
             payload longtext NOT NULL,
             sort_order int(11) NOT NULL DEFAULT 0,
             is_primary tinyint(1) NOT NULL DEFAULT 0,
@@ -111,6 +114,7 @@ final class Database
             PRIMARY KEY  (id),
             KEY ref (ref),
             KEY ref_type (ref, type),
+            KEY ref_checksum (ref, checksum),
             KEY include_in_product (include_in_product)
         ) {$charset};");
 
@@ -353,6 +357,26 @@ final class Database
 
         $type = in_array($type, ['image', 'video', 'video_thumb'], true) ? $type : 'image';
         $name = mb_substr($name, 0, 255);
+        $checksum = strtolower(trim((string) ($extra['checksum'] ?? '')));
+        if ($checksum === '' && $payload !== '') {
+            $checksum = hash('sha256', $payload);
+        }
+
+        if ($checksum !== '') {
+            $existsByChecksum = $wpdb->get_var($wpdb->prepare(
+                'SELECT id FROM ' . self::mediaTable() . ' WHERE ref = %s AND type = %s AND checksum = %s LIMIT 1',
+                $ref,
+                $type,
+                $checksum
+            ));
+            if ($existsByChecksum !== null) {
+                if (!empty($extra['attachment_id'])) {
+                    self::updateMedia($ref, (int) $existsByChecksum, ['attachment_id' => (int) $extra['attachment_id']]);
+                }
+                return true;
+            }
+        }
+
         $exists = $wpdb->get_var($wpdb->prepare(
             'SELECT id FROM ' . self::mediaTable() . ' WHERE ref = %s AND type = %s AND name = %s LIMIT 1',
             $ref,
@@ -360,6 +384,9 @@ final class Database
             $name
         ));
         if ($exists !== null) {
+            if (!empty($extra['attachment_id'])) {
+                self::updateMedia($ref, (int) $exists, ['attachment_id' => (int) $extra['attachment_id']]);
+            }
             return true;
         }
 
@@ -373,6 +400,7 @@ final class Database
             'type' => $type,
             'name' => $name,
             'mime' => mb_substr($mime, 0, 128),
+            'checksum' => mb_substr($checksum, 0, 64),
             'payload' => $payload,
             'sort_order' => isset($extra['sort_order']) ? (int) $extra['sort_order'] : $next,
             'is_primary' => !empty($extra['is_primary']) ? 1 : 0,
@@ -380,6 +408,64 @@ final class Database
             'attachment_id' => !empty($extra['attachment_id']) ? (int) $extra['attachment_id'] : null,
             'created_at' => current_time('mysql'),
         ]) !== false;
+    }
+
+    /**
+     * Atomically claim a submission for publishing using a lease token.
+     * Prevents two concurrent workers or cron invocations from publishing the same submission twice.
+     */
+    public static function claimForPublish(string $ref, int $leaseSeconds = 300): bool
+    {
+        global $wpdb;
+
+        $ref = strtoupper(trim($ref));
+        if ($ref === '') {
+            return false;
+        }
+
+        $token = bin2hex(random_bytes(16));
+        $now = current_time('mysql');
+        $staleBefore = gmdate('Y-m-d H:i:s', time() - max(30, $leaseSeconds));
+        $table = self::submissionsTable();
+
+        $affected = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table}
+             SET status = 'PROCESSING',
+                 error = '',
+                 publish_lock_token = %s,
+                 publish_locked_at = %s,
+                 updated_at = %s
+             WHERE ref = %s
+               AND status NOT IN ('PUBLISHED', 'CANCELLED')
+               AND (publish_lock_token = '' OR publish_locked_at IS NULL OR publish_locked_at < %s)",
+            $token,
+            $now,
+            $now,
+            $ref,
+            $staleBefore
+        ));
+
+        return (int) $affected === 1;
+    }
+
+    public static function releasePublishLock(string $ref): void
+    {
+        global $wpdb;
+
+        $ref = strtoupper(trim($ref));
+        if ($ref === '') {
+            return;
+        }
+
+        $wpdb->update(
+            self::submissionsTable(),
+            [
+                'publish_lock_token' => '',
+                'publish_locked_at' => null,
+                'updated_at' => current_time('mysql'),
+            ],
+            ['ref' => $ref]
+        );
     }
 
     public static function media(string $ref, string $type = ''): array

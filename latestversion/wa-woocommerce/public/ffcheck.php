@@ -2,16 +2,19 @@
 
 declare(strict_types=1);
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['error' => 'forbidden']);
+    exit;
+}
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, max-age=0');
 
 $root = dirname(__DIR__);
 $bin = $root . '/bin';
 $binary = $bin . '/ffmpeg';
-
-if (isset($_GET['chmod']) && $_GET['chmod'] === '1' && is_file($binary)) {
-    @chmod($binary, 0755);
-}
 
 $candidates = [
     '/usr/bin/ffmpeg',

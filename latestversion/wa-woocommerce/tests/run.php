@@ -265,7 +265,7 @@ final class ScriptedAnalyzer extends Analyzer
         $this->queue = $responses;
     }
 
-    protected function complete(string $prompt, array $images): string
+    protected function complete(string $system, string $user, array $images): string
     {
         $this->calls[] = count($this->calls);
         if ($this->queue === []) {
