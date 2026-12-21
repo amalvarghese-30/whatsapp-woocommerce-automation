@@ -1,0 +1,10 @@
+# .gitignore
+/vendor/
+/var/
+/tmp/
+/.env
+.DS_Store
+*.log
+*.bak
+.phpunit.result.cache
+tests/tmp/

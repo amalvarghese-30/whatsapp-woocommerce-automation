@@ -1,0 +1,31 @@
+# Dependencies
+vendor/
+
+# Runtime state, logs, and temp files
+var/
+tmp/
+tests/tmp/
+*.log
+error_log
+.phpunit.result.cache
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+intake-token.txt
+*.token
+
+# Backups and archives
+*.bak
+*.bak-*
+*.zip
+
+# Large prebuilt binaries
+latestversion/wa-woocommerce/bin/ffmpeg
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

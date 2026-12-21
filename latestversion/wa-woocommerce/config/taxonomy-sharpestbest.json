@@ -1,0 +1,384 @@
+{
+    "source": "https://sharpestbest.com/",
+    "endpoint": "https://sharpestbest.com/wp-json/wc/store/v1/products/categories",
+    "captured": "2026-10-31",
+    "note": "Generated from the live Store API. Names only, real hierarchy, real product counts. Not WooCommerce ids of the target store. Furniture > Office Chairs / Desks are a local extension: sharpestbest.com does not stock furniture, but the target store sells office chairs, so they need a real home.",
+    "tree": [
+        {
+            "name": "Mens",
+            "children": [
+                {
+                    "name": "Footwear",
+                    "children": [
+                        {
+                            "name": "Men's Shoes"
+                        },
+                        {
+                            "name": "Flip – Flop"
+                        },
+                        {
+                            "name": "Loafers"
+                        },
+                        {
+                            "name": "Boots"
+                        }
+                    ]
+                },
+                {
+                    "name": "Mens Watches"
+                },
+                {
+                    "name": "Mens Sunglasses"
+                },
+                {
+                    "name": "Clothing",
+                    "children": [
+                        {
+                            "name": "Men's Top Wear",
+                            "children": [
+                                {
+                                    "name": "T-Shirts"
+                                },
+                                {
+                                    "name": "Hoodie"
+                                },
+                                {
+                                    "name": "Men's Kurta"
+                                },
+                                {
+                                    "name": "Sweatshirt"
+                                },
+                                {
+                                    "name": "Sendo"
+                                },
+                                {
+                                    "name": "Jacket"
+                                },
+                                {
+                                    "name": "Shirts"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Bottom",
+                            "children": [
+                                {
+                                    "name": "Unisex Socks"
+                                },
+                                {
+                                    "name": "Tracksuit"
+                                },
+                                {
+                                    "name": "Trackpant"
+                                },
+                                {
+                                    "name": "Boxer"
+                                },
+                                {
+                                    "name": "Formal Pant's"
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "name": "Men's Frames"
+                },
+                {
+                    "name": "Fashion Accessories",
+                    "children": [
+                        {
+                            "name": "Bracelet"
+                        },
+                        {
+                            "name": "Cufflinks"
+                        }
+                    ]
+                },
+                {
+                    "name": "Wallets",
+                    "children": [
+                        {
+                            "name": "Card Holder"
+                        },
+                        {
+                            "name": "Long Wallet"
+                        },
+                        {
+                            "name": "Money Clipper"
+                        }
+                    ]
+                },
+                {
+                    "name": "Men's Caps"
+                },
+                {
+                    "name": "Belts"
+                },
+                {
+                    "name": "Pens"
+                },
+                {
+                    "name": "Mens Perfume"
+                }
+            ]
+        },
+        {
+            "name": "Womens",
+            "children": [
+                {
+                    "name": "Clothing",
+                    "children": [
+                        {
+                            "name": "Party Wear"
+                        },
+                        {
+                            "name": "Kurtis"
+                        },
+                        {
+                            "name": "Saree"
+                        },
+                        {
+                            "name": "Top"
+                        },
+                        {
+                            "name": "Dress"
+                        },
+                        {
+                            "name": "One Piece"
+                        },
+                        {
+                            "name": "Track Suit"
+                        },
+                        {
+                            "name": "Lower"
+                        },
+                        {
+                            "name": "Trousers"
+                        },
+                        {
+                            "name": "Jacket"
+                        },
+                        {
+                            "name": "Jeans"
+                        },
+                        {
+                            "name": "Joggers"
+                        }
+                    ]
+                },
+                {
+                    "name": "Ladies Watches"
+                },
+                {
+                    "name": "Footwear",
+                    "children": [
+                        {
+                            "name": "Women's Shoes"
+                        },
+                        {
+                            "name": "Flats"
+                        },
+                        {
+                            "name": "Heels"
+                        }
+                    ]
+                },
+                {
+                    "name": "Accessories"
+                },
+                {
+                    "name": "Jewellery",
+                    "children": [
+                        {
+                            "name": "Earrings"
+                        },
+                        {
+                            "name": "Necklace"
+                        },
+                        {
+                            "name": "Ring"
+                        },
+                        {
+                            "name": "Bracelet"
+                        },
+                        {
+                            "name": "Imitation Jewellery"
+                        },
+                        {
+                            "name": "Anklets"
+                        }
+                    ]
+                },
+                {
+                    "name": "Ladies Perfume"
+                },
+                {
+                    "name": "Ladies Sunglasses"
+                },
+                {
+                    "name": "Women's Caps"
+                },
+                {
+                    "name": "Women's Frames"
+                },
+                {
+                    "name": "Belts"
+                },
+                {
+                    "name": "Stoles"
+                }
+            ]
+        },
+        {
+            "name": "Bags",
+            "children": [
+                {
+                    "name": "Women Sling bag"
+                },
+                {
+                    "name": "Hand Bag"
+                },
+                {
+                    "name": "Generic Bags"
+                },
+                {
+                    "name": "Backpack"
+                },
+                {
+                    "name": "Clutch"
+                },
+                {
+                    "name": "Duffle Bag"
+                },
+                {
+                    "name": "Laptop Bag"
+                },
+                {
+                    "name": "Men's Sling Bag"
+                },
+                {
+                    "name": "Women's Wallet"
+                },
+                {
+                    "name": "Trolley Bag"
+                }
+            ]
+        },
+        {
+            "name": "Designer",
+            "children": [
+                {
+                    "name": "Designer Watch"
+                },
+                {
+                    "name": "Designer Shoes"
+                },
+                {
+                    "name": "Designer Flip-Flop"
+                },
+                {
+                    "name": "Designer Loafers"
+                }
+            ]
+        },
+        {
+            "name": "Electronics",
+            "children": [
+                {
+                    "name": "Home Accessories",
+                    "children": [
+                        {
+                            "name": "Key Chains"
+                        },
+                        {
+                            "name": "Wall Clock"
+                        },
+                        {
+                            "name": "Bicycle"
+                        },
+                        {
+                            "name": "Kids Accessories"
+                        }
+                    ]
+                },
+                {
+                    "name": "Gadgets"
+                },
+                {
+                    "name": "Smart Watch"
+                },
+                {
+                    "name": "Speakers"
+                },
+                {
+                    "name": "Headphones"
+                },
+                {
+                    "name": "Ear buds"
+                },
+                {
+                    "name": "Mobile Phone"
+                },
+                {
+                    "name": "Cigarette Lighter"
+                },
+                {
+                    "name": "Mobile Phone Accessories"
+                },
+                {
+                    "name": "Electronic Combo"
+                },
+                {
+                    "name": "Mobile Cases"
+                },
+                {
+                    "name": "Airpods"
+                },
+                {
+                    "name": "Smart bands"
+                },
+                {
+                    "name": "Bluetooth Earphones"
+                }
+            ]
+        },
+        {
+            "name": "Watch Cases"
+        },
+        {
+            "name": "Crocs"
+        },
+        {
+            "name": "Belt Wallet Combo"
+        },
+        {
+            "name": "Kids",
+            "children": [
+                {
+                    "name": "Girl"
+                },
+                {
+                    "name": "Boy"
+                },
+                {
+                    "name": "Footwear"
+                }
+            ]
+        },
+        {
+            "name": "Couple Watches"
+        },
+        {
+            "name": "Furniture",
+            "children": [
+                {
+                    "name": "Office Chairs"
+                },
+                {
+                    "name": "Desks"
+                }
+            ]
+        }
+    ]
+}
