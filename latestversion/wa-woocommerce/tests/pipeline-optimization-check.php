@@ -145,7 +145,7 @@ check('Webhook returns 200 immediately without inline tick when INGESTION_ASYNC=
 $restSrc = (string) file_get_contents(__DIR__ . '/../../../cmsportalplugin/wa-cms/inc/Rest.php');
 check('CMS Rest uses configurable Settings::publishDelaySeconds()', str_contains($restSrc, 'Settings::publishDelaySeconds()'));
 check('CMS Rest protects chunk directory with .htaccess and index.php', str_contains($restSrc, 'protectChunkDir($dir)'));
-check('CMS Rest verifies chunk checksum and cleans missing chunks', str_contains($restSrc, 'chunk checksum mismatch') && str_contains($restSrc, "self::removeChunks(\$ref, \$uploadId, \$chunkTotal);\n\n                return new WP_REST_Response(['ok' => false, 'error' => 'missing chunks']"));
+check('CMS Rest verifies chunk checksum and cleans missing chunks', str_contains($restSrc, 'chunk checksum mismatch') && preg_match('/self::removeChunks\(\$ref,\s*\$uploadId,\s*\$chunkTotal\);\s+return new WP_REST_Response\(\[\'ok\' => false, \'error\' => \'missing chunks\'/', $restSrc) === 1);
 
 $pubSrc = (string) file_get_contents(__DIR__ . '/../../../cmsportalplugin/wa-cms/inc/Publisher.php');
 check('CMS Publisher uses atomic Database::claimForPublish() lock', str_contains($pubSrc, 'Database::claimForPublish($ref)'));
