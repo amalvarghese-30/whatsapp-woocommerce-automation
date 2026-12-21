@@ -152,7 +152,7 @@ check('CMS Publisher uses atomic Database::claimForPublish() lock', str_contains
 check('CMS Publisher skips raw image upload when image_ids exist', str_contains($pubSrc, '$imageIds === [] ? $images : []'));
 
 $dbSrc = (string) file_get_contents(__DIR__ . '/../../../cmsportalplugin/wa-cms/inc/Database.php');
-check('CMS Database defines schema v5 with checksum and publish lock', str_contains($dbSrc, 'SCHEMA_VERSION = 5') && str_contains($dbSrc, 'publish_lock_token'));
+check('CMS Database defines schema v5+ with checksum and publish lock', preg_match('/SCHEMA_VERSION\s*=\s*([5-9]|\d{2,})/', $dbSrc) === 1 && str_contains($dbSrc, 'publish_lock_token'));
 
 $ffSrc = (string) file_get_contents(__DIR__ . '/../public/ffcheck.php');
 check('ffcheck.php restricts HTTP access and removes ?chmod=1', str_contains($ffSrc, "PHP_SAPI !== 'cli'") && !str_contains($ffSrc, "\$_GET['chmod']"));

@@ -28,3 +28,4 @@ $define('WA_CMS_WOO_APP_PASSWORD', $env('WA_CMS_WOO_APP_PASSWORD'));
 $define('WA_CMS_GEMINI_KEY', $env('WA_CMS_GEMINI_KEY'));
 $define('WA_CMS_GEMINI_MODEL', $env('WA_CMS_GEMINI_MODEL', 'gemini-3.5-flash-lite'));
 $define('WA_CMS_GEMINI_FALLBACKS', $env('WA_CMS_GEMINI_FALLBACKS', 'gemini-3.8-flash,gemini-3.1-flash-lite'));
+$define('WA_CMS_MEDIA_DIR', $env('WA_CMS_MEDIA_DIR'));

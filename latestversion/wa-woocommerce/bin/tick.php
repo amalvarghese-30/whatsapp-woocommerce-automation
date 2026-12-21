@@ -163,21 +163,61 @@ foreach ($args as $arg) {
     }
 }
 
+$heartbeatFile = $root . '/var/worker-heartbeat.json';
+$writeHeartbeat = static function (int $processed, string $state = 'running') use ($heartbeatFile): void {
+    $tmp = $heartbeatFile . '.tmp';
+    $data = [
+        'pid' => getmypid(),
+        'state' => $state,
+        'processed_last' => $processed,
+        'memory_bytes' => memory_get_usage(true),
+        'peak_memory_bytes' => memory_get_peak_usage(true),
+        'updated_at' => date(DATE_ATOM),
+        'timestamp' => time(),
+    ];
+    @file_put_contents($tmp, json_encode($data, JSON_UNESCAPED_SLASHES), LOCK_EX);
+    @rename($tmp, $heartbeatFile);
+};
+
 if ($loopSeconds <= 0) {
     $processed = $handler->tick($force);
-    echo json_encode(['ok' => true, 'processed' => $processed, 'time' => date(DATE_ATOM)]) . PHP_EOL;
+    $writeHeartbeat($processed, 'idle');
+    echo json_encode([
+        'ok' => true,
+        'processed' => $processed,
+        'peak_memory_bytes' => memory_get_peak_usage(true),
+        'time' => date(DATE_ATOM),
+    ]) . PHP_EOL;
     exit(0);
 }
 
-$logger->info('cli_worker_started', ['loop_seconds' => $loopSeconds, 'force' => $force]);
-while (true) {
+$shouldStop = false;
+if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    $signalHandler = static function (int $sig) use (&$shouldStop, $logger): void {
+        $shouldStop = true;
+        $logger->info('cli_worker_signal', ['signal' => $sig]);
+    };
+    pcntl_signal(SIGTERM, $signalHandler);
+    pcntl_signal(SIGINT, $signalHandler);
+}
+
+$logger->info('cli_worker_started', ['loop_seconds' => $loopSeconds, 'force' => $force, 'pid' => getmypid()]);
+$writeHeartbeat(0, 'started');
+while (!$shouldStop) {
     try {
         $processed = $handler->tick($force);
+        $writeHeartbeat($processed, 'running');
         if ($processed > 0) {
             echo json_encode(['ok' => true, 'processed' => $processed, 'time' => date(DATE_ATOM)]) . PHP_EOL;
         }
     } catch (Throwable $e) {
         $logger->error('cli_worker_error', ['error' => $e->getMessage()]);
+        $writeHeartbeat(0, 'error');
     }
-    sleep($loopSeconds);
+    if (!$shouldStop) {
+        sleep($loopSeconds);
+    }
 }
+$writeHeartbeat(0, 'stopped');
+$logger->info('cli_worker_stopped', ['pid' => getmypid()]);

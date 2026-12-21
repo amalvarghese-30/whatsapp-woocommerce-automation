@@ -6,7 +6,7 @@ namespace WACMS;
 
 final class Database
 {
-    public const SCHEMA_VERSION = 5;
+    public const SCHEMA_VERSION = 6;
 
     public static function submissionsTable(): string
     {
@@ -105,6 +105,9 @@ final class Database
             name varchar(255) NOT NULL DEFAULT '',
             mime varchar(128) NOT NULL DEFAULT '',
             checksum varchar(64) NOT NULL DEFAULT '',
+            storage_backend varchar(24) NOT NULL DEFAULT 'db_base64',
+            storage_key varchar(255) NOT NULL DEFAULT '',
+            file_size bigint(20) unsigned NOT NULL DEFAULT 0,
             payload longtext NOT NULL,
             sort_order int(11) NOT NULL DEFAULT 0,
             is_primary tinyint(1) NOT NULL DEFAULT 0,
@@ -115,6 +118,7 @@ final class Database
             KEY ref (ref),
             KEY ref_type (ref, type),
             KEY ref_checksum (ref, checksum),
+            KEY storage_backend (storage_backend),
             KEY include_in_product (include_in_product)
         ) {$charset};");
 
@@ -395,13 +399,20 @@ final class Database
             $ref
         ));
 
+        $storageBackend = (string) ($extra['storage_backend'] ?? MediaStorage::BACKEND_LEGACY_DB);
+        $storageKey = (string) ($extra['storage_key'] ?? '');
+        $fileSize = (int) ($extra['file_size'] ?? 0);
+
         return $wpdb->insert(self::mediaTable(), [
             'ref' => $ref,
             'type' => $type,
             'name' => $name,
             'mime' => mb_substr($mime, 0, 128),
             'checksum' => mb_substr($checksum, 0, 64),
-            'payload' => $payload,
+            'storage_backend' => mb_substr($storageBackend, 0, 24),
+            'storage_key' => mb_substr($storageKey, 0, 255),
+            'file_size' => max(0, $fileSize),
+            'payload' => $storageBackend === MediaStorage::BACKEND_FILESYSTEM && $storageKey !== '' ? '' : $payload,
             'sort_order' => isset($extra['sort_order']) ? (int) $extra['sort_order'] : $next,
             'is_primary' => !empty($extra['is_primary']) ? 1 : 0,
             'include_in_product' => array_key_exists('include_in_product', $extra) && empty($extra['include_in_product']) ? 0 : 1,

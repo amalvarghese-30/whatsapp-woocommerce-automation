@@ -233,7 +233,7 @@ final class Publisher
             $entry = [
                 'name' => $name,
                 'mime' => (string) ($item['mime'] ?? ''),
-                'base64' => (string) ($item['payload'] ?? ''),
+                'base64' => MediaStorage::readBase64($item),
             ];
             $included[] = $item;
             if ($type === 'video') {

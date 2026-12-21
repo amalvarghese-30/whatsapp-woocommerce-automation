@@ -14,6 +14,7 @@ require_once __DIR__ . '/inc/Settings.php';
 require_once __DIR__ . '/inc/MarginService.php';
 require_once __DIR__ . '/inc/WooRepository.php';
 require_once __DIR__ . '/inc/Database.php';
+require_once __DIR__ . '/inc/MediaStorage.php';
 require_once __DIR__ . '/inc/Versions.php';
 require_once __DIR__ . '/inc/Audit.php';
 require_once __DIR__ . '/inc/Rest.php';

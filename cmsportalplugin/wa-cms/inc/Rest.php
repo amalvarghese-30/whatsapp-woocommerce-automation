@@ -257,19 +257,34 @@ final class Rest
             $checksum = hash('sha256', $base64);
         }
         $attachmentId = !empty($json['attachment_id']) ? (int) $json['attachment_id'] : 0;
+        $stored = MediaStorage::putBytes($ref, $binary, $mime);
+        if (($stored['ok'] ?? false) !== true) {
+            return new WP_REST_Response(['ok' => false, 'error' => (string) ($stored['error'] ?? 'could not store media')], 500);
+        }
 
-        $ok = Database::addMedia($ref, $type, $name, $mime, $base64, [
+        $ok = Database::addMedia($ref, $type, $name, $mime, '', [
             'sort_order' => (int) ($json['sort_order'] ?? 0),
             'is_primary' => !empty($json['is_primary']) ? 1 : 0,
             'include_in_product' => array_key_exists('include_in_product', $json) ? !empty($json['include_in_product']) : true,
-            'checksum' => $checksum,
+            'checksum' => $stored['checksum'],
+            'storage_backend' => $stored['storage_backend'],
+            'storage_key' => $stored['storage_key'],
+            'file_size' => (int) $stored['file_size'],
             'attachment_id' => $attachmentId > 0 ? $attachmentId : null,
         ]);
         if (!$ok) {
             return new WP_REST_Response(['ok' => false, 'error' => 'could not store media'], 500);
         }
 
-        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type, 'checksum' => $checksum], 201);
+        return new WP_REST_Response([
+            'ok' => true,
+            'ref' => $ref,
+            'type' => $type,
+            'checksum' => $stored['checksum'],
+            'storage_backend' => $stored['storage_backend'],
+            'storage_key' => $stored['storage_key'],
+            'file_size' => (int) $stored['file_size'],
+        ], 201);
     }
 
     public static function mediaChunk(WP_REST_Request $request): WP_REST_Response
@@ -353,11 +368,20 @@ final class Rest
         }
 
         $attachmentId = !empty($json['attachment_id']) ? (int) $json['attachment_id'] : 0;
-        $ok = Database::addMedia($ref, $type, $name, $mime, $assembled, [
+        $stored = MediaStorage::putBytes($ref, $binary, $mime);
+        if (($stored['ok'] ?? false) !== true) {
+            self::removeChunks($ref, $uploadId, $chunkTotal);
+
+            return new WP_REST_Response(['ok' => false, 'error' => (string) ($stored['error'] ?? 'could not store media')], 500);
+        }
+        $ok = Database::addMedia($ref, $type, $name, $mime, '', [
             'sort_order' => (int) ($json['sort_order'] ?? 0),
             'is_primary' => !empty($json['is_primary']) ? 1 : 0,
             'include_in_product' => array_key_exists('include_in_product', $json) ? !empty($json['include_in_product']) : true,
-            'checksum' => $checksum,
+            'checksum' => $stored['checksum'],
+            'storage_backend' => $stored['storage_backend'],
+            'storage_key' => $stored['storage_key'],
+            'file_size' => (int) $stored['file_size'],
             'attachment_id' => $attachmentId > 0 ? $attachmentId : null,
         ]);
         self::removeChunks($ref, $uploadId, $chunkTotal);
@@ -365,7 +389,16 @@ final class Rest
             return new WP_REST_Response(['ok' => false, 'error' => 'could not store media'], 500);
         }
 
-        return new WP_REST_Response(['ok' => true, 'ref' => $ref, 'type' => $type, 'chunks' => $chunkTotal, 'checksum' => $checksum], 201);
+        return new WP_REST_Response([
+            'ok' => true,
+            'ref' => $ref,
+            'type' => $type,
+            'chunks' => $chunkTotal,
+            'checksum' => $stored['checksum'],
+            'storage_backend' => $stored['storage_backend'],
+            'storage_key' => $stored['storage_key'],
+            'file_size' => (int) $stored['file_size'],
+        ], 201);
     }
 
     public static function mimeMatchesBytes(string $binary, string $mime): bool
