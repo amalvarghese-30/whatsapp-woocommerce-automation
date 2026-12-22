@@ -149,10 +149,23 @@ $app->post('/webhook', function ($request, $response) use ($appSecret, $logger) 
         $payload = (array) $request->getParsedBody();
     }
 
+    $statuses = $payload['entry'][0]['changes'][0]['value']['statuses'] ?? [];
     $logger->info('webhook_received', [
         'messages' => count($payload['entry'][0]['changes'][0]['value']['messages'] ?? []),
-        'statuses' => count($payload['entry'][0]['changes'][0]['value']['statuses'] ?? []),
+        'statuses' => count($statuses),
     ]);
+    foreach ((array) $statuses as $st) {
+        if (!is_array($st)) {
+            continue;
+        }
+        $err = $st['errors'][0] ?? null;
+        $ctx = ['status' => (string) ($st['status'] ?? 'unknown')];
+        if (is_array($err)) {
+            $ctx['error_code'] = (string) ($err['code'] ?? '');
+            $ctx['error_title'] = (string) ($err['title'] ?? '');
+        }
+        $logger->log(is_array($err) ? 'error' : 'info', 'wa_delivery_status', $ctx);
+    }
 
     $handler = services()->handler();
 
