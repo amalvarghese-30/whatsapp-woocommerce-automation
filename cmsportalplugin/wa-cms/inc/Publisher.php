@@ -203,6 +203,7 @@ final class Publisher
                 'published_at' => current_time('mysql'),
             ]);
             Database::log($ref, 'published', 'Product ID ' . ($productId ?: '?'));
+            self::notifyWhatsAppPublished($ref, $row, $productId, $permalink, count($imageIds), count($videos));
 
             return [
                 'ok' => true,
@@ -258,6 +259,75 @@ final class Publisher
             if ($id > 0) {
                 Database::updateMedia($ref, (int) ($item['id'] ?? 0), ['attachment_id' => $id]);
             }
+        }
+    }
+
+    /** Send a non-blocking WhatsApp confirmation once a product is published live. */
+    private static function notifyWhatsAppPublished(
+        string $ref,
+        array $row,
+        int $productId,
+        string $permalink,
+        int $imageCount,
+        int $videoCount
+    ): void {
+        $to = preg_replace('/\D+/', '', (string) ($row['sender'] ?? ''));
+        $token = defined('WA_CMS_META_ACCESS_TOKEN') ? trim((string) WA_CMS_META_ACCESS_TOKEN) : '';
+        $phoneId = defined('WA_CMS_META_PHONE_NUMBER_ID') ? trim((string) WA_CMS_META_PHONE_NUMBER_ID) : '';
+        if ($to === '' || $token === '' || $phoneId === '' || !function_exists('wp_remote_post')) {
+            return;
+        }
+
+        $title = trim((string) ($row['title'] ?? 'Product'));
+        $price = trim((string) ($row['sale_price'] ?? $row['mrp'] ?? $row['base_price'] ?? ''));
+        $mediaParts = [];
+        if ($imageCount > 0) {
+            $mediaParts[] = $imageCount . ' ' . ($imageCount === 1 ? 'image' : 'images');
+        }
+        if ($videoCount > 0) {
+            $mediaParts[] = $videoCount . ' ' . ($videoCount === 1 ? 'video' : 'videos');
+        }
+
+        $lines = [
+            '✅ Published Live · Ref #' . strtoupper($ref),
+            'Product #' . ($productId ?: '?') . ($title !== '' ? ': ' . $title : ''),
+        ];
+        if ($price !== '') {
+            $lines[] = 'Price: ₹' . $price;
+        }
+        if ($mediaParts !== []) {
+            $lines[] = 'Media: ' . implode(', ', $mediaParts);
+        }
+        if ($permalink !== '') {
+            $lines[] = 'Link: ' . $permalink;
+        }
+
+        try {
+            $resp = wp_remote_post('https://graph.facebook.com/v21.0/' . rawurlencode($phoneId) . '/messages', [
+                'timeout' => 8,
+                'headers' => [
+                    'Authorization' => 'Bearer ' . $token,
+                    'Content-Type' => 'application/json',
+                ],
+                'body' => wp_json_encode([
+                    'messaging_product' => 'whatsapp',
+                    'to' => $to,
+                    'type' => 'text',
+                    'text' => ['body' => implode("\n", $lines)],
+                ]),
+            ]);
+            if (is_wp_error($resp)) {
+                Database::log($ref, 'wa_notify_failed', mb_substr($resp->get_error_message(), 0, 200));
+                return;
+            }
+            $code = (int) wp_remote_retrieve_response_code($resp);
+            if ($code >= 200 && $code < 300) {
+                Database::log($ref, 'wa_notify_sent', 'Product #' . ($productId ?: '?'));
+            } else {
+                Database::log($ref, 'wa_notify_failed', 'HTTP ' . $code);
+            }
+        } catch (Throwable $e) {
+            Database::log($ref, 'wa_notify_failed', mb_substr($e->getMessage(), 0, 200));
         }
     }
 }

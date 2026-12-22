@@ -226,7 +226,7 @@ class Handler
         $this->ingestionAsync = (bool) ($config['ingestion_async'] ?? false);
         $this->cmsMediaConcurrency = max(1, min(8, (int) ($config['cms_media_concurrency'] ?? self::DEFAULT_CMS_MEDIA_CONCURRENCY)));
         $this->ingestionMaxRetries = max(1, min(50, (int) ($config['ingestion_max_retries'] ?? self::INGESTION_MAX_RETRIES)));
-        $this->freeSenderOnAnalysis = (bool) ($config['free_sender_on_analysis'] ?? false);
+        $this->freeSenderOnAnalysis = (bool) ($config['free_sender_on_analysis'] ?? true);
         $this->marginMode = (bool) ($config['margin_mode'] ?? false);
         $this->cmsUrl = rtrim((string) ($config['cms_url'] ?? ''), '/');
         $this->cmsToken = (string) ($config['cms_token'] ?? '');
@@ -2287,67 +2287,30 @@ class Handler
      */
     private function validateAndPreviewSnapshot(string $from, array $data): array
     {
-        $data = $this->applyDescriptionAutofill($from, $data);
         $data = $this->resolvePrices($data);
 
-        $issues = $this->validator->validate($data);
-        $issues = $this->suppressDuplicateCategoryIssues($data, $issues);
-        $issues = $this->ensureRetailerTagIssue($data, $issues);
-        $issues = $this->ensureSkuIssue($data, $issues);
-        $missing = $this->validator->missing($issues);
-        $minimum = $this->minimumInputIssues($data);
-        foreach ($minimum as $issue) {
-            $missing[] = $issue['field'];
-        }
-        $missing = array_values(array_unique($missing));
-        $data['last_validation'] = $issues;
-        $skuPending = $this->skuIssue($data) !== null;
-
-        if (!$this->mandatoryDescriptionReady($data)) {
-            $data['awaiting_description'] = true;
-            $data['pending_description_attempts'] = 0;
+        if (!$this->hasMedia($data)) {
             $data['state'] = Conversation::STATE_CLARIFYING;
-            $data = $this->setActiveQuestion($data, 'description');
-            $this->notifySafely($from, Messages::t('description_required'), 'description_required');
+            $this->sendText($from, Messages::t('need_media'));
             return $data;
         }
 
-        $forcePreview = $this->forcePreviewAfterAnalysis && empty($data['preview_shown']);
-        $confidenceOk = (float) ($data['analysis']['confidence'] ?? 0) >= $this->analysisConfidence;
+        $questions = $this->validationQuestions($data);
+        if ($questions !== []) {
+            $data['state'] = Conversation::STATE_CLARIFYING;
+            $this->sendClarifyQuestions($from, $data);
+            return $data;
+        }
 
-        if (($this->ingestionEnabled || $this->cmsMode) && $missing === [] && !$forcePreview && $confidenceOk) {
-            $data = $this->clearActiveQuestion($data);
+        if ($this->ingestionEnabled || $this->cmsMode) {
             $data['state'] = Conversation::STATE_INGESTING;
             $data['approved_at'] = $data['approved_at'] ?: time();
             return $data; // caller will turn into ingest job
         }
 
-        if ($missing === [] && !$forcePreview && $confidenceOk) {
-            $data = $this->clearActiveQuestion($data);
-            $this->sendText($from, $this->previewText($data));
-            $data['state'] = Conversation::STATE_PREVIEW;
-            $data['preview_shown'] = true;
-            return $data;
-        }
-
-        $data['state'] = Conversation::STATE_CLARIFYING;
-        if ($missing !== []) {
-            $next = $missing[0];
-            $data = $this->setActiveQuestion($data, $next);
-            $prompt = $this->questionText($next, $data, $missing);
-            $prompt = $this->decoratePromptWithProgress($data, $prompt);
-            if ($forcePreview && $this->previewBeforeQuestions) {
-                $this->notifySafely($from, $this->previewText($data), 'preview_before_questions');
-                $data['preview_shown'] = true;
-            }
-            $this->sendText($from, $prompt);
-            return $data;
-        }
-
-        $data = $this->clearActiveQuestion($data);
+        $data['state'] = Conversation::STATE_PREVIEW_READY;
         $this->sendText($from, $this->previewText($data));
-        $data['state'] = Conversation::STATE_PREVIEW;
-        $data['preview_shown'] = true;
+        $this->sendActions($from, $data);
         return $data;
     }
 
@@ -4172,9 +4135,25 @@ class Handler
             return $data;
         }
 
-        $taxonomy = $this->taxonomyHints();
+        $input = $data['fields'] ?? [];
+        if (!empty($data['text_lines'])) {
+            $input['text'] = implode("\n", $data['text_lines']);
+        }
+
+        $hints = [];
         try {
-            $result = $this->analyzer->analyze($aiImages, $data['fields'], $taxonomy);
+            $taxonomy = $this->categoryService->taxonomy();
+            $hints = $taxonomy?->flattenForPrompt(120) ?? [];
+        } catch (\Throwable $e) {
+            $this->log->warn('taxonomy_hints_unavailable', [
+                'corr' => Logger::correlationId($from),
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        $startedAt = microtime(true);
+        try {
+            $analysis = $this->analyzer->analyze($aiImages, $input, $hints);
         } catch (\Throwable $e) {
             $this->log->error('analysis_failed', ['corr' => Logger::correlationId($from), 'error' => $e->getMessage()]);
             $data['state'] = Conversation::STATE_COLLECTING;
@@ -4184,17 +4163,82 @@ class Handler
             return $data;
         }
 
-        $data['analysis'] = $result;
+        $this->log->info('analysis_complete', [
+            'corr' => Logger::correlationId($from),
+            'images' => count($aiImages),
+            'hints' => count($hints),
+            'ms' => (int) round((microtime(true) - $startedAt) * 1000),
+        ]);
+
+        // User-provided facts always win over AI suggestions.
+        foreach (['title', 'description', 'short_description'] as $field) {
+            if (!empty($data['fields'][$field])) {
+                $analysis[$field] = $data['fields'][$field];
+                $analysis['generated_fields'] = array_values(array_diff($analysis['generated_fields'] ?? [], [$field]));
+            }
+        }
+        if (!empty($data['fields']['category'])) {
+            $analysis['category'] = $data['fields']['category'];
+            $analysis['generated_fields'] = array_values(array_diff($analysis['generated_fields'] ?? [], ['category']));
+        }
+        if (!empty($data['fields']['mrp'])) {
+            $analysis['mrp'] = $data['fields']['mrp'];
+            $analysis['price'] = $data['fields']['mrp'];
+        }
+        if (!empty($data['fields']['sale_price'])) {
+            $analysis['sale_price'] = $data['fields']['sale_price'];
+        }
+        if (!empty($data['fields']['currency'])) {
+            $analysis['currency'] = $data['fields']['currency'];
+        }
+
+        $descClean = DescriptionSanitizer::sanitize((string) ($analysis['description'] ?? ''));
+        $analysis['description'] = $descClean['text'];
+        $shortClean = DescriptionSanitizer::sanitize((string) ($analysis['short_description'] ?? ''));
+        $analysis['short_description'] = $shortClean['text'];
+        $copyIssues = array_values(array_unique(array_merge($descClean['issues'], $shortClean['issues'])));
+        if ($copyIssues !== []) {
+            $analysis['copy_issues'] = $copyIssues;
+        }
+
+        $audience = Audience::infer(
+            $analysis,
+            $data['text_lines'] ?? [],
+            (string) ($analysis['category_path'] ?? '')
+        );
+        $data['audience'] = [
+            'value' => $audience['value'],
+            'source' => $audience['source'],
+            'confidence' => $audience['confidence'],
+        ];
+
+        $data['analysis'] = $analysis;
+        $data['raw_text'] = implode("\n", $data['text_lines'] ?? []);
+        $data['text_lines'] = [];
         $data['analysis_seq'] = (int) ($data['collect_seq'] ?? 0);
         $data['analyzed_seq'] = (int) ($data['collect_seq'] ?? 0);
-        $data['analyzed_lines'] = count($data['text_lines'] ?? []);
+        $data['analyzed_lines'] = 0;
         $data['analyzing_at'] = 0;
-        $analysisCategory = (string) ($result['category'] ?? '');
-        $resolved = $this->resolveCategory($analysisCategory, $data, $result);
-        $data['category'] = $resolved['category'];
-        $data['category_suggestion'] = $resolved['suggestion'];
+
+        $typed = trim((string) ($data['fields']['category'] ?? ''));
+        $audValue = (string) ($data['audience']['value'] ?? Audience::UNKNOWN);
+        if ($typed !== '' && !in_array(mb_strtoupper($typed, 'UTF-8'), ['NONE', 'SKIP'], true)) {
+            $resolved = $this->categoryService->resolveTyped($typed, $audValue);
+            if ($resolved !== null && $resolved['confidence'] >= 0.55) {
+                $data['category'] = $this->categoryRow($resolved, 'typed');
+                $data['analysis']['category'] = $resolved['name'];
+            }
+        } elseif (empty($data['category']['id'])) {
+            try {
+                $match = $this->categoryService->autoAssign($analysis, $audValue);
+                if ($match !== null && empty($match['needs_confirmation'])) {
+                    $data['category'] = $this->categoryRow($match, 'auto');
+                }
+            } catch (\Throwable $e) {
+                // Keep category empty/suggested without blocking ingestion.
+            }
+        }
         $data['category_menu'] = null;
-        $data = $this->applyAnalysis($data, $result);
 
         // move to validation/ingestion decision without saving to session store here
         return $this->validateAndPreviewSnapshot($from, $data);
@@ -4242,13 +4286,49 @@ class Handler
                     'reason' => mb_substr((string) ($ingestion['publish_error'] ?? 'publish failed'), 0, 160),
                 ];
             } else {
-                $key = empty($ingestion['failure_notified']) ? 'ingestion_success' : 'ingestion_recovered';
-                $vars = ['ref' => $ref, 'woo_id' => (string) ((int) ($ingestion['woo']['id'] ?? 0))];
+                $wooId = (int) ($ingestion['woo']['id'] ?? 0);
+                if ($wooId <= 0 && $this->cmsMode) {
+                    $key = empty($ingestion['failure_notified']) ? 'ingestion_cms_saved' : 'ingestion_cms_recovered';
+                    $title = trim((string) ($data['analysis']['title'] ?? $data['fields']['title'] ?? ''));
+                    $price = trim((string) ($data['fields']['sale_price'] ?? $data['fields']['mrp'] ?? $data['fields']['price'] ?? ''));
+                    $parts = [];
+                    if ($title !== '') {
+                        $parts[] = $title;
+                    }
+                    if ($price !== '') {
+                        $parts[] = '₹' . $price;
+                    }
+                    $mediaPhrase = $this->mediaPhrase($data);
+                    if ($mediaPhrase !== '') {
+                        $parts[] = $mediaPhrase;
+                    }
+                    $vars = ['ref' => strtoupper(substr($ref, 0, 8)), 'summary' => implode(' · ', $parts)];
+                } else {
+                    $key = empty($ingestion['failure_notified']) ? 'ingestion_success' : 'ingestion_recovered';
+                    $vars = ['ref' => $ref, 'woo_id' => (string) $wooId];
+                }
             }
             $this->sendText($from, Messages::t($key, $vars));
 
             $this->deleteMediaFiles($data);
             $this->store->delete('job:' . $ref);
+            if ($from !== '') {
+                $lockAfter = $this->store->lock('sender:' . $from);
+                try {
+                    $cur = $this->conversation->get($from);
+                    if ((string) ($cur['submission_id'] ?? '') === $ref) {
+                        $this->conversation->reset($from);
+                        $fresh = $this->conversation->fresh();
+                        $fresh['state'] = Conversation::STATE_COLLECTING;
+                        $fresh['submission_id'] = bin2hex(random_bytes(8));
+                        $fresh['epoch'] = substr($fresh['submission_id'], 0, 6);
+                        $fresh['created_at'] = time();
+                        $this->conversation->save($from, $fresh);
+                    }
+                } finally {
+                    $this->store->unlock($lockAfter);
+                }
+            }
             $this->log->info('ingestion_job_complete', ['corr' => Logger::correlationId($from), 'ref' => $ref]);
 
             return true;

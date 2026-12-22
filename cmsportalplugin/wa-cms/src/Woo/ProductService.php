@@ -80,29 +80,37 @@ class ProductService
         }
 
         $mediaIds = [];
+        if (!empty($data['image_ids'])) {
+            $mediaIds = array_values(array_unique(array_filter(
+                array_map('intval', (array) $data['image_ids']),
+                static fn (int $mediaId): bool => $mediaId > 0
+            )));
+        }
         $failures = 0;
         $lastUploadError = '';
-        foreach ($images as $image) {
-            try {
-                $base64 = (string) ($image['base64'] ?? '');
-                $file = (string) ($image['file'] ?? $image['path'] ?? '');
-                if ($base64 === '' && $file !== '' && is_file($file)) {
-                    $bytes = @file_get_contents($file);
-                    $base64 = $bytes === false ? '' : base64_encode($bytes);
+        if ($mediaIds === []) {
+            foreach ($images as $image) {
+                try {
+                    $base64 = (string) ($image['base64'] ?? '');
+                    $file = (string) ($image['file'] ?? $image['path'] ?? '');
+                    if ($base64 === '' && $file !== '' && is_file($file)) {
+                        $bytes = @file_get_contents($file);
+                        $base64 = $bytes === false ? '' : base64_encode($bytes);
+                    }
+                    $mediaIds[] = $this->uploadMedia(
+                        (string) ($image['name'] ?? 'product.jpg'),
+                        (string) ($image['mime'] ?? 'image/jpeg'),
+                        $base64
+                    )['id'];
+                } catch (\Throwable $e) {
+                    $failures++;
+                    $lastUploadError = $e->getMessage();
                 }
-                $mediaIds[] = $this->uploadMedia(
-                    (string) ($image['name'] ?? 'product.jpg'),
-                    (string) ($image['mime'] ?? 'image/jpeg'),
-                    $base64
-                )['id'];
-            } catch (\Throwable $e) {
-                $failures++;
-                $lastUploadError = $e->getMessage();
             }
-        }
 
-        if ($images !== [] && $mediaIds === []) {
-            throw new \RuntimeException('all image uploads failed: ' . $this->short($lastUploadError));
+            if ($images !== [] && $mediaIds === []) {
+                throw new \RuntimeException('all image uploads failed: ' . $this->short($lastUploadError));
+            }
         }
 
         [$videoMedia, $videoFailures] = $this->videoMedia($data);
