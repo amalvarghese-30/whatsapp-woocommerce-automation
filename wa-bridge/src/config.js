@@ -40,6 +40,7 @@ const defaults = {
   telegramChatId: (process.env.TELEGRAM_CHAT_ID || '').trim(),
   allowlist: splitList(process.env.ALLOWLIST_JIDS),
   watchAllGroups: false,
+  captureSelfInAllowlist: true,
 };
 
 let saved = {};
@@ -75,6 +76,7 @@ export function saveConfig(patch = {}) {
     'telegramChatId',
     'allowlist',
     'watchAllGroups',
+    'captureSelfInAllowlist',
   ];
   for (const key of allowedKeys) {
     if (Object.prototype.hasOwnProperty.call(patch, key)) {
@@ -119,5 +121,6 @@ export function publicConfig() {
     telegramChatId: config.telegramChatId,
     allowlist: config.allowlist,
     watchAllGroups: config.watchAllGroups,
+    captureSelfInAllowlist: config.captureSelfInAllowlist,
   };
 }

@@ -217,12 +217,14 @@ export async function startWhatsApp() {
           // Always record chat so user can easily add it in the Allowlist UI
           recordChat(jid, msg.pushName && !jid.endsWith('@g.us') ? msg.pushName : undefined);
 
-          // Skip our own outgoing messages (receive-only bridge)
-          if (msg.key?.fromMe) continue;
-
-          // Enforce strict privacy allowlist
+          // Enforce strict privacy allowlist first
           if (!isAllowed(jid)) {
             emitEvent('chats', getChats());
+            continue;
+          }
+
+          // Allow own messages inside explicitly allowlisted groups/chats (so testing/forwarding from the linked phone works)
+          if (msg.key?.fromMe && !config.captureSelfInAllowlist) {
             continue;
           }
 
