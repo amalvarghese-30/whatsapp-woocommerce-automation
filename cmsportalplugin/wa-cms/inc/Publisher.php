@@ -204,6 +204,7 @@ final class Publisher
             ]);
             Database::log($ref, 'published', 'Product ID ' . ($productId ?: '?'));
             self::notifyWhatsAppPublished($ref, $row, $productId, $permalink, count($imageIds), count($videos));
+            self::notifyTelegramPublished($ref, $row, $productId, $permalink, count($imageIds), count($videos));
 
             return [
                 'ok' => true,
@@ -328,6 +329,69 @@ final class Publisher
             }
         } catch (Throwable $e) {
             Database::log($ref, 'wa_notify_failed', mb_substr($e->getMessage(), 0, 200));
+        }
+    }
+
+    /** Send a non-blocking Telegram confirmation once a product is published live. */
+    private static function notifyTelegramPublished(
+        string $ref,
+        array $row,
+        int $productId,
+        string $permalink,
+        int $imageCount,
+        int $videoCount
+    ): void {
+        $token = defined('WA_CMS_TELEGRAM_BOT_TOKEN') ? trim((string) WA_CMS_TELEGRAM_BOT_TOKEN) : '';
+        $chatId = defined('WA_CMS_TELEGRAM_CHAT_ID') ? trim((string) WA_CMS_TELEGRAM_CHAT_ID) : '';
+        if ($token === '' || $chatId === '' || !function_exists('wp_remote_post')) {
+            return;
+        }
+
+        $title = trim((string) ($row['title'] ?? 'Product'));
+        $price = trim((string) ($row['sale_price'] ?? $row['mrp'] ?? $row['base_price'] ?? ''));
+        $mediaParts = [];
+        if ($imageCount > 0) {
+            $mediaParts[] = $imageCount . ' ' . ($imageCount === 1 ? 'image' : 'images');
+        }
+        if ($videoCount > 0) {
+            $mediaParts[] = $videoCount . ' ' . ($videoCount === 1 ? 'video' : 'videos');
+        }
+
+        $lines = [
+            '✅ Published Live · Ref #' . strtoupper($ref),
+            'Product #' . ($productId ?: '?') . ($title !== '' ? ': ' . $title : ''),
+        ];
+        if ($price !== '') {
+            $lines[] = 'Price: ₹' . $price;
+        }
+        if ($mediaParts !== []) {
+            $lines[] = 'Media: ' . implode(', ', $mediaParts);
+        }
+        if ($permalink !== '') {
+            $lines[] = 'Link: ' . $permalink;
+        }
+
+        try {
+            $resp = wp_remote_post('https://api.telegram.org/bot' . rawurlencode($token) . '/sendMessage', [
+                'timeout' => 8,
+                'headers' => ['Content-Type' => 'application/json'],
+                'body' => wp_json_encode([
+                    'chat_id' => $chatId,
+                    'text' => implode("\n", $lines),
+                ]),
+            ]);
+            if (is_wp_error($resp)) {
+                Database::log($ref, 'tg_notify_failed', mb_substr($resp->get_error_message(), 0, 200));
+                return;
+            }
+            $code = (int) wp_remote_retrieve_response_code($resp);
+            if ($code >= 200 && $code < 300) {
+                Database::log($ref, 'tg_notify_sent', 'Product #' . ($productId ?: '?'));
+            } else {
+                Database::log($ref, 'tg_notify_failed', 'HTTP ' . $code);
+            }
+        } catch (Throwable $e) {
+            Database::log($ref, 'tg_notify_failed', mb_substr($e->getMessage(), 0, 200));
         }
     }
 }
