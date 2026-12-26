@@ -139,3 +139,13 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     process.exit(0);
   });
 }
+
+// Keep bridge alive on transient Baileys network/retry errors (e.g. Boom 500/400)
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.message : String(reason);
+  addLog('warn', 'wa', `Ignored unhandled rejection: ${msg}`);
+});
+
+process.on('uncaughtException', (err) => {
+  addLog('error', 'sys', `Uncaught exception (kept alive): ${err?.message || String(err)}`);
+});
