@@ -1,0 +1,23 @@
+{
+  "name": "wa-baileys-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Receive-only WhatsApp Linked-Device (Baileys) bridge that auto-forwards allowlisted supplier products to Telegram and wa-cms with an Apple-themed QR & Terminal dashboard.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "check": "node --check src/config.js && node --check src/logger.js && node --check src/ai.js && node --check src/cmsClient.js && node --check src/telegram.js && node --check src/batcher.js && node --check src/whatsapp.js && node --check src/server.js && node --check public/app.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

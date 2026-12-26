@@ -1,0 +1,320 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import makeWASocket, {
+  DisconnectReason,
+  downloadMediaMessage,
+  fetchLatestBaileysVersion,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import { AUTH_DIR, config } from './config.js';
+import { addLog, emitEvent } from './logger.js';
+import { addMediaToBatch, addTextToBatch } from './batcher.js';
+
+let sock = null;
+let status = 'disconnected'; // disconnected | connecting | qr | connected
+let qrDataUrl = null;
+let account = null;
+let lastError = null;
+let reconnectTimer = null;
+let stopping = false;
+
+const knownChats = new Map(); // jid -> { jid, name, isGroup, lastSeen }
+
+function setStatus(next, extra = {}) {
+  status = next;
+  if (extra.qr !== undefined) qrDataUrl = extra.qr;
+  if (extra.account !== undefined) account = extra.account;
+  if (extra.error !== undefined) lastError = extra.error;
+  emitEvent('wa_status', getWaState());
+}
+
+export function getWaState() {
+  return {
+    status,
+    qrDataUrl,
+    account,
+    lastError,
+    chatsCount: knownChats.size,
+  };
+}
+
+export function getChats() {
+  const allow = new Set(config.allowlist);
+  return Array.from(knownChats.values())
+    .map((c) => ({ ...c, allowed: allow.has(c.jid) }))
+    .sort((a, b) => {
+      if (a.allowed !== b.allowed) return a.allowed ? -1 : 1;
+      if (a.isGroup !== b.isGroup) return a.isGroup ? -1 : 1;
+      return (b.lastSeen || 0) - (a.lastSeen || 0);
+    });
+}
+
+function recordChat(jid, name) {
+  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
+  const isGroup = jid.endsWith('@g.us');
+  const existing = knownChats.get(jid);
+  knownChats.set(jid, {
+    jid,
+    name: name || existing?.name || jid.split('@')[0],
+    isGroup,
+    lastSeen: Date.now(),
+  });
+}
+
+function isAllowed(jid) {
+  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return false;
+  if (config.allowlist.includes(jid)) return true;
+  if (config.watchAllGroups && jid.endsWith('@g.us')) return true;
+  return false;
+}
+
+function unwrapMessage(msg) {
+  let m = msg;
+  while (m?.ephemeralMessage?.message) m = m.ephemeralMessage.message;
+  while (m?.viewOnceMessage?.message) m = m.viewOnceMessage.message;
+  while (m?.viewOnceMessageV2?.message) m = m.viewOnceMessageV2.message;
+  while (m?.documentWithCaptionMessage?.message) m = m.documentWithCaptionMessage.message;
+  return m;
+}
+
+function extractText(m) {
+  if (!m) return '';
+  return (
+    m.conversation ||
+    m.extendedTextMessage?.text ||
+    m.imageMessage?.caption ||
+    m.videoMessage?.caption ||
+    m.documentMessage?.caption ||
+    ''
+  );
+}
+
+async function refreshGroups() {
+  if (!sock || status !== 'connected') return;
+  try {
+    const groups = await sock.groupFetchAllParticipating();
+    for (const [jid, meta] of Object.entries(groups || {})) {
+      recordChat(jid, meta?.subject || jid);
+    }
+    emitEvent('chats', getChats());
+    addLog('info', 'wa', `Synced ${Object.keys(groups || {}).length} WhatsApp groups for allowlist`);
+  } catch (err) {
+    addLog('warn', 'wa', `Could not fetch groups: ${err.message}`);
+  }
+}
+
+export async function startWhatsApp() {
+  if (sock) return;
+  stopping = false;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
+  setStatus('connecting', { error: null, qr: null });
+  addLog('info', 'wa', 'Initializing receive-only Baileys session...');
+
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    let version;
+    try {
+      ({ version } = await fetchLatestBaileysVersion());
+    } catch {
+      // fallback to bundled protocol version
+    }
+
+    const logger = pino({ level: 'silent' });
+    sock = makeWASocket({
+      ...(version ? { version } : {}),
+      auth: state,
+      logger,
+      printQRInTerminal: false,
+      markOnlineOnConnect: false, // stay passive / receive-only
+      syncFullHistory: false,
+      browser: ['WA Bridge', 'macOS', '15.0'],
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr) {
+        try {
+          const dataUrl = await QRCode.toDataURL(qr, {
+            width: 320,
+            margin: 2,
+            color: { dark: '#1d1d1f', light: '#ffffff' },
+          });
+          setStatus('qr', { qr: dataUrl, account: null, error: null });
+          addLog('info', 'wa', 'QR code ready — scan from WhatsApp → Linked Devices');
+        } catch (err) {
+          addLog('error', 'wa', `QR render failed: ${err.message}`);
+        }
+      }
+
+      if (connection === 'open') {
+        const user = sock?.user || {};
+        const acc = {
+          id: user.id || '',
+          phone: String(user.id || '').split(':')[0].split('@')[0],
+          name: user.name || 'Linked Device',
+        };
+        setStatus('connected', { qr: null, account: acc, error: null });
+        addLog('success', 'wa', `Connected as ${acc.name} (+${acc.phone}) — receive-only mode active`);
+        setTimeout(() => refreshGroups(), 1500);
+      }
+
+      if (connection === 'close') {
+        const code = lastDisconnect?.error?.output?.statusCode;
+        const loggedOut = code === DisconnectReason.loggedOut;
+        const message = lastDisconnect?.error?.message || `closed (code ${code || 'unknown'})`;
+        sock = null;
+
+        if (loggedOut) {
+          addLog('warn', 'wa', 'Logged out from WhatsApp — clear session or scan a new QR code');
+          setStatus('disconnected', { qr: null, account: null, error: 'Logged out — scan QR to reconnect' });
+          return;
+        }
+
+        if (!stopping) {
+          setStatus('connecting', { qr: null, error: message });
+          addLog('warn', 'wa', `Connection lost (${message}) — reconnecting in 3s...`);
+          reconnectTimer = setTimeout(() => {
+            startWhatsApp().catch((e) => addLog('error', 'wa', e.message));
+          }, 3000);
+        } else {
+          setStatus('disconnected', { qr: null, account: null, error: null });
+        }
+      }
+    });
+
+    sock.ev.on('chats.upsert', (list) => {
+      for (const c of list || []) {
+        recordChat(c.id, c.name || c.subject);
+      }
+      emitEvent('chats', getChats());
+    });
+
+    sock.ev.on('contacts.upsert', (list) => {
+      for (const c of list || []) {
+        recordChat(c.id, c.notify || c.name || c.verifiedName);
+      }
+      emitEvent('chats', getChats());
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify' && type !== 'append') return;
+
+      for (const msg of messages || []) {
+        try {
+          if (!msg?.message) continue;
+          const jid = msg.key?.remoteJid;
+          if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) continue;
+
+          // Always record chat so user can easily add it in the Allowlist UI
+          recordChat(jid, msg.pushName && !jid.endsWith('@g.us') ? msg.pushName : undefined);
+
+          // Skip our own outgoing messages (receive-only bridge)
+          if (msg.key?.fromMe) continue;
+
+          // Enforce strict privacy allowlist
+          if (!isAllowed(jid)) {
+            emitEvent('chats', getChats());
+            continue;
+          }
+
+          const inner = unwrapMessage(msg.message);
+          const chatMeta = knownChats.get(jid);
+          const chatName = chatMeta?.name || jid.split('@')[0];
+
+          const img = inner?.imageMessage;
+          const vid = inner?.videoMessage;
+          const text = extractText(inner);
+
+          if (img || vid) {
+            const isVideo = Boolean(vid);
+            const mediaMsg = isVideo ? vid : img;
+            const mime = (mediaMsg?.mimetype || (isVideo ? 'video/mp4' : 'image/jpeg')).split(';')[0].trim().toLowerCase();
+            const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : isVideo ? 'mp4' : 'jpg';
+            const buffer = await downloadMediaMessage(
+              msg,
+              'buffer',
+              {},
+              { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+            );
+            const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+            const fileName = `${Date.now()}-${hash.slice(0, 8)}.${ext}`;
+
+            addMediaToBatch({
+              chatJid: jid,
+              chatName,
+              type: isVideo ? 'video' : 'image',
+              mime,
+              fileName,
+              buffer,
+              hash,
+              caption: text,
+            });
+          } else if (text && text.trim()) {
+            addTextToBatch({
+              chatJid: jid,
+              chatName,
+              text: text.trim(),
+            });
+          }
+        } catch (err) {
+          addLog('error', 'wa', `Message handling error: ${err.message}`);
+        }
+      }
+    });
+  } catch (err) {
+    sock = null;
+    setStatus('disconnected', { error: err.message });
+    addLog('error', 'wa', `Failed to start Baileys: ${err.message}`);
+  }
+}
+
+export async function resetWhatsAppSession() {
+  stopping = true;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (sock) {
+    try {
+      await sock.logout();
+    } catch {
+      try {
+        sock.end();
+      } catch {
+        // ignore
+      }
+    }
+    sock = null;
+  }
+  try {
+    fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+  } catch {
+    // ignore
+  }
+  setStatus('disconnected', { qr: null, account: null, error: null });
+  addLog('warn', 'wa', 'Cleared linked-device auth state — generating fresh QR code...');
+  return startWhatsApp();
+}
+
+export async function stopWhatsApp() {
+  stopping = true;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  if (sock) {
+    try {
+      sock.end();
+    } catch {
+      // ignore
+    }
+    sock = null;
+  }
+}

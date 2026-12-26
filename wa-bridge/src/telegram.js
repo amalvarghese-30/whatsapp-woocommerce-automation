@@ -1,0 +1,158 @@
+import fs from 'node:fs';
+import { config } from './config.js';
+import { addLog } from './logger.js';
+
+let polling = false;
+let offset = 0;
+let pollTimer = null;
+let actionHandler = null;
+
+function tgUrl(method) {
+  return `https://api.telegram.org/bot${config.telegramBotToken}/${method}`;
+}
+
+export function isTelegramConfigured() {
+  return Boolean(config.telegramBotToken && config.telegramChatId);
+}
+
+async function tgCall(method, body, isForm = false) {
+  if (!config.telegramBotToken) return null;
+  const res = await fetch(tgUrl(method), {
+    method: 'POST',
+    headers: isForm ? undefined : { 'Content-Type': 'application/json' },
+    body: isForm ? body : JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    throw new Error(`Telegram ${method}: ${data.description || `HTTP ${res.status}`}`);
+  }
+  return data.result;
+}
+
+export async function sendTelegramSummary({ ref, chatName, analysis, imagesCount, videosCount, cmsResult, requireApproval, thumbPath }) {
+  if (!isTelegramConfigured()) return;
+
+  const lines = [
+    requireApproval ? `📦 *New Product Ready for Review*` : `✅ *Auto-Forwarded to WA CMS*`,
+    `*Ref:* \`#${ref}\``,
+    `*Source:* ${escapeMd(chatName || 'Supplier Chat')}`,
+    `*Title:* ${escapeMd(analysis.title || 'Untitled Product')}`,
+  ];
+  if (analysis.mrp) {
+    lines.push(`*Price:* ₹${escapeMd(analysis.mrp)}`);
+  }
+  lines.push(`*Media:* ${imagesCount} image${imagesCount === 1 ? '' : 's'}, ${videosCount} video${videosCount === 1 ? '' : 's'}`);
+  if (analysis.tags?.length) {
+    lines.push(`*Tags:* ${escapeMd(analysis.tags.slice(0, 6).join(', '))}`);
+  }
+  if (cmsResult?.finalize?.status) {
+    lines.push(`*CMS Status:* \`${cmsResult.finalize.status}\``);
+  } else if (requireApproval) {
+    lines.push(`_Tap below to queue auto-publish in WA CMS._`);
+  }
+
+  const text = lines.join('\n');
+  const replyMarkup = requireApproval
+    ? {
+        inline_keyboard: [
+          [
+            { text: '✅ Approve & Publish', callback_data: `approve:${ref}` },
+            { text: '🗑 Skip', callback_data: `skip:${ref}` },
+          ],
+        ],
+      }
+    : undefined;
+
+  try {
+    if (thumbPath && fs.existsSync(thumbPath)) {
+      const form = new FormData();
+      form.append('chat_id', config.telegramChatId);
+      form.append('caption', text);
+      form.append('parse_mode', 'Markdown');
+      if (replyMarkup) {
+        form.append('reply_markup', JSON.stringify(replyMarkup));
+      }
+      const bytes = fs.readFileSync(thumbPath);
+      form.append('photo', new Blob([bytes], { type: 'image/jpeg' }), 'preview.jpg');
+      await tgCall('sendPhoto', form, true);
+    } else {
+      await tgCall('sendMessage', {
+        chat_id: config.telegramChatId,
+        text,
+        parse_mode: 'Markdown',
+        reply_markup: replyMarkup,
+      });
+    }
+    addLog('success', 'tg', `Sent summary to Telegram · Ref #${ref}`);
+  } catch (err) {
+    addLog('warn', 'tg', `Telegram send failed: ${err.message}`);
+  }
+}
+
+export async function sendTelegramText(text) {
+  if (!isTelegramConfigured()) return;
+  try {
+    await tgCall('sendMessage', {
+      chat_id: config.telegramChatId,
+      text,
+      parse_mode: 'Markdown',
+    });
+  } catch (err) {
+    addLog('warn', 'tg', `Telegram message failed: ${err.message}`);
+  }
+}
+
+function escapeMd(str) {
+  return String(str || '').replace(/([_*\[\]`])/g, '\\$1');
+}
+
+export function startTelegramPolling(onAction) {
+  actionHandler = onAction;
+  if (polling) return;
+  polling = true;
+  tickPoll();
+}
+
+async function tickPoll() {
+  if (!polling) return;
+  if (!isTelegramConfigured()) {
+    pollTimer = setTimeout(tickPoll, 5000);
+    return;
+  }
+
+  try {
+    const res = await fetch(tgUrl('getUpdates'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offset, timeout: 15, allowed_updates: ['callback_query', 'message'] }),
+      signal: AbortSignal.timeout(25000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.ok && Array.isArray(data.result)) {
+      for (const update of data.result) {
+        offset = Math.max(offset, update.update_id + 1);
+        if (update.callback_query) {
+          const cq = update.callback_query;
+          const [action, ref] = String(cq.data || '').split(':');
+          await tgCall('answerCallbackQuery', {
+            callback_query_id: cq.id,
+            text: action === 'approve' ? `Publishing #${ref}...` : `Skipped #${ref}`,
+          }).catch(() => {});
+          if (actionHandler && ref) {
+            await actionHandler(action, ref, cq.message?.chat?.id);
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore transient poll timeouts
+  } finally {
+    pollTimer = setTimeout(tickPoll, 1500);
+  }
+}
+
+export function stopTelegramPolling() {
+  polling = false;
+  if (pollTimer) clearTimeout(pollTimer);
+}
