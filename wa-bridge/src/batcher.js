@@ -166,7 +166,21 @@ export async function flushBatch(chatJid) {
 
   try {
     addLog('info', 'batch', `Flushing #${b.ref} (${imagesCount} img, ${videosCount} vid, ${b.texts.length} text)`);
-    const analysis = await analyzeProduct({ rawText, mediaCount: b.media.length });
+    const analysis = rawText.trim()
+      ? await analyzeProduct({ rawText, mediaCount: b.media.length })
+      : {
+          title: 'New Product',
+          short_description: '',
+          description: '',
+          category: '',
+          audience: 'unknown',
+          mrp: '',
+          base_price: '',
+          sale_price: '',
+          tags: [],
+          attributes: [],
+          _source: 'no_caption',
+        };
     record.title = analysis.title;
     record.mrp = analysis.mrp;
 
@@ -200,7 +214,9 @@ export async function flushBatch(chatJid) {
 
     history.unshift(record);
     if (history.length > MAX_HISTORY) history.pop();
-    batches.delete(chatJid);
+    if (batches.get(chatJid) === b) {
+      batches.delete(chatJid);
+    }
     try {
       fs.rmSync(b.dir, { recursive: true, force: true });
     } catch {
@@ -213,7 +229,9 @@ export async function flushBatch(chatJid) {
     record.error = err.message;
     history.unshift(record);
     if (history.length > MAX_HISTORY) history.pop();
-    batches.delete(chatJid);
+    if (batches.get(chatJid) === b) {
+      batches.delete(chatJid);
+    }
     addLog('error', 'batch', `Failed #${b.ref}: ${err.message}`);
     await sendTelegramText(`⚠️ *Bridge Error* · Ref \`#${b.ref}\`\n${err.message}`);
     broadcast();
