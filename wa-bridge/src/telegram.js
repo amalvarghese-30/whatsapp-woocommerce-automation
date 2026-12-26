@@ -132,8 +132,25 @@ async function tickPoll() {
     if (data?.ok && Array.isArray(data.result)) {
       for (const update of data.result) {
         offset = Math.max(offset, update.update_id + 1);
+        const msgChat = update.message?.chat || update.my_chat_member?.chat;
+        if (msgChat && (msgChat.type === 'group' || msgChat.type === 'supergroup')) {
+          addLog('info', 'tg', `Group detected: "${msgChat.title || 'Unnamed'}" · chat_id=${msgChat.id}`);
+        }
+        const msgText = String(update.message?.text || '').trim();
+        if (msgChat && /^\/id(@\w+)?$/i.test(msgText)) {
+          await tgCall('sendMessage', {
+            chat_id: msgChat.id,
+            text: `Chat ID: \`${msgChat.id}\`\nType: \`${msgChat.type}\``,
+            parse_mode: 'Markdown',
+          }).catch(() => {});
+        }
         if (update.callback_query) {
           const cq = update.callback_query;
+          const cqChatId = String(cq.message?.chat?.id || '');
+          if (config.telegramChatId && cqChatId !== String(config.telegramChatId)) {
+            addLog('warn', 'tg', `Ignored unauthorized button press from chat_id=${cqChatId}`);
+            continue;
+          }
           const [action, ref] = String(cq.data || '').split(':');
           await tgCall('answerCallbackQuery', {
             callback_query_id: cq.id,
