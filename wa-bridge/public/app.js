@@ -110,7 +110,7 @@ function renderChats() {
   list.querySelectorAll('.chat-toggle').forEach((input) => {
     input.addEventListener('change', async () => {
       const jid = input.dataset.jid;
-      await fetch('/api/allowlist/toggle', {
+      await fetch('api/allowlist/toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jid }),
@@ -145,7 +145,7 @@ function renderBatches() {
 
     box.querySelectorAll('.flush-btn').forEach((btn) =>
       btn.addEventListener('click', () =>
-        fetch('/api/batches/flush', {
+        fetch('api/batches/flush', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chatJid: btn.dataset.jid }),
@@ -154,7 +154,7 @@ function renderBatches() {
     );
     box.querySelectorAll('.discard-btn').forEach((btn) =>
       btn.addEventListener('click', () =>
-        fetch('/api/batches/discard', {
+        fetch('api/batches/discard', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chatJid: btn.dataset.jid }),
@@ -222,10 +222,10 @@ document.querySelectorAll('.tf-btn').forEach((btn) =>
   })
 );
 
-el('clearLogsBtn').addEventListener('click', () => fetch('/api/logs/clear', { method: 'POST' }));
+el('clearLogsBtn').addEventListener('click', () => fetch('api/logs/clear', { method: 'POST' }));
 
 el('reconnectBtn').addEventListener('click', () => {
-  fetch('/api/wa/reconnect', { method: 'POST' });
+  fetch('api/wa/reconnect', { method: 'POST' });
 });
 
 el('manualJidForm').addEventListener('submit', async (e) => {
@@ -233,7 +233,7 @@ el('manualJidForm').addEventListener('submit', async (e) => {
   const input = el('manualJidInput');
   const jid = input.value.trim();
   if (!jid) return;
-  await fetch('/api/allowlist/toggle', {
+  await fetch('api/allowlist/toggle', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jid }),
@@ -283,7 +283,7 @@ el('settingsForm').addEventListener('submit', async (e) => {
   if (el('cfgAiKey').value.trim()) patch.aiGatewayKey = el('cfgAiKey').value.trim();
   if (el('cfgTgToken').value.trim()) patch.telegramBotToken = el('cfgTgToken').value.trim();
 
-  const res = await fetch('/api/config', {
+  const res = await fetch('api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -297,7 +297,7 @@ el('settingsForm').addEventListener('submit', async (e) => {
 });
 
 // Live SSE stream
-const es = new EventSource('/api/events');
+const es = new EventSource('api/events');
 es.addEventListener('init', (e) => {
   const d = JSON.parse(e.data);
   state.wa = d.wa || state.wa;
