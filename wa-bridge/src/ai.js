@@ -52,10 +52,12 @@ function extractJson(text) {
 
 export async function analyzeProduct({ rawText, mediaCount = 0 }) {
   const detectedPrice = extractPrice(rawText);
+  const exactText = String(rawText || '').trim();
   const fallback = {
     title: fallbackTitle(rawText),
-    short_description: String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 160),
-    description: String(rawText || '').trim(),
+    // Match sharpestbest.com: display the exact original WhatsApp text in short_description & description
+    short_description: exactText,
+    description: exactText,
     category: '',
     audience: 'unknown',
     mrp: detectedPrice,
@@ -111,8 +113,9 @@ export async function analyzeProduct({ rawText, mediaCount = 0 }) {
     const price = String(parsed.mrp || detectedPrice || '').replace(/[^\d.]/g, '');
     const out = {
       title: String(parsed.title || fallback.title).trim().slice(0, 120),
-      short_description: String(parsed.short_description || fallback.short_description).trim().slice(0, 180),
-      description: String(parsed.description || fallback.description).trim(),
+      // Keep the EXACT WhatsApp description format verbatim (as displayed on sharpestbest.com)
+      short_description: exactText || String(parsed.short_description || '').trim(),
+      description: exactText || String(parsed.description || '').trim(),
       category: String(parsed.category || '').trim(),
       audience: ['men', 'women', 'unisex', 'other', 'unknown'].includes(parsed.audience) ? parsed.audience : 'unknown',
       mrp: price,
