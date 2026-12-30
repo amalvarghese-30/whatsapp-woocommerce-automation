@@ -32,7 +32,7 @@ final class Settings
                 'max_tokens' => 1200,
             ],
             'audit_retention' => 365,
-            'publish_delay_seconds' => 300,
+            'publish_delay_seconds' => 5,
             'seed_version' => 1,
             'prompt_version' => self::PROMPT_VERSION,
         ];
@@ -155,7 +155,7 @@ final class Settings
     {
         $settings = self::get();
 
-        return max(0, min(86400, (int) ($settings['publish_delay_seconds'] ?? 300)));
+        return max(0, min(86400, (int) ($settings['publish_delay_seconds'] ?? 5)));
     }
 
     private static function seedRules(): array
