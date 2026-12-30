@@ -9,6 +9,84 @@ import { sendTelegramSummary, sendTelegramText } from './telegram.js';
 const batches = new Map(); // chatJid -> batch
 const history = []; // recent completed submissions
 const MAX_HISTORY = 30;
+const flushQueue = []; // FIFO queue of batches waiting for a flush slot
+let activeFlushes = 0;
+
+function persistBatchMeta(b) {
+  try {
+    const metaPath = path.join(b.dir, 'meta.json');
+    const tmp = `${metaPath}.tmp`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({
+        ref: b.ref,
+        chatJid: b.chatJid,
+        chatName: b.chatName,
+        texts: b.texts,
+        media: b.media.map((m) => ({ type: m.type, name: m.name, mime: m.mime, size: m.size })),
+        seenHashes: Array.from(b.seenHashes),
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      })
+    );
+    fs.renameSync(tmp, metaPath);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function recoverPendingBatches() {
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(MEDIA_DIR, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return;
+  }
+  let recovered = 0;
+  for (const d of dirs) {
+    const dir = path.join(MEDIA_DIR, d.name);
+    const metaPath = path.join(dir, 'meta.json');
+    if (!fs.existsSync(metaPath)) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const media = (meta.media || [])
+        .map((m) => ({ ...m, filePath: path.join(dir, m.name) }))
+        .filter((m) => fs.existsSync(m.filePath));
+      if (!meta.chatJid || (media.length === 0 && (!meta.texts || meta.texts.length === 0))) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        continue;
+      }
+      const b = {
+        id: meta.ref || d.name,
+        ref: meta.ref || d.name,
+        dir,
+        chatJid: meta.chatJid,
+        chatName: meta.chatName || meta.chatJid,
+        texts: Array.isArray(meta.texts) ? meta.texts : [],
+        media,
+        seenHashes: new Set(Array.isArray(meta.seenHashes) ? meta.seenHashes : []),
+        createdAt: meta.createdAt || Date.now(),
+        updatedAt: meta.updatedAt || Date.now(),
+        flushAt: Date.now() + 5000,
+        timer: null,
+        processing: false,
+      };
+      batches.set(b.chatJid, b);
+      b.timer = setTimeout(() => {
+        flushBatch(b.chatJid).catch((err) => {
+          addLog('error', 'batch', `Recovered flush failed for #${b.ref}: ${err.message}`);
+        });
+      }, 5000);
+      recovered++;
+    } catch {
+      // skip corrupt meta
+    }
+  }
+  if (recovered > 0) {
+    addLog('info', 'batch', `Recovered ${recovered} pending product batch(es) from disk`);
+    broadcast();
+  }
+}
 
 function snapshot() {
   const active = [];
@@ -84,6 +162,7 @@ export function addTextToBatch({ chatJid, chatName, text }) {
   const b = ensureBatch(chatJid, chatName);
   b.texts.push(cleaned);
   b.updatedAt = Date.now();
+  persistBatchMeta(b);
   scheduleFlush(b);
   addLog('info', 'batch', `[#${b.ref}] Captured text (${cleaned.length} chars) from "${b.chatName}"`);
   broadcast();
@@ -111,6 +190,7 @@ export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffe
     b.texts.push(String(caption).trim());
   }
   b.updatedAt = Date.now();
+  persistBatchMeta(b);
   scheduleFlush(b);
   addLog('info', 'batch', `[#${b.ref}] Staged ${type} (${(buffer.length / 1024).toFixed(0)} KB) · total ${b.media.length} files`);
   broadcast();
@@ -131,21 +211,45 @@ export function discardBatch(chatJid) {
   return true;
 }
 
-export async function flushBatch(chatJid) {
+export function flushBatch(chatJid) {
   const b = batches.get(chatJid);
-  if (!b || b.processing) return null;
+  if (!b || b.processing) return Promise.resolve(null);
   if (b.timer) clearTimeout(b.timer);
   b.timer = null;
 
   if (b.media.length === 0 && b.texts.length === 0) {
     batches.delete(chatJid);
     broadcast();
-    return null;
+    return Promise.resolve(null);
   }
 
   b.processing = true;
   broadcast();
 
+  return new Promise((resolve) => {
+    flushQueue.push({ chatJid, b, resolve });
+    if (flushQueue.length > 1 || activeFlushes >= config.maxConcurrentFlushes) {
+      addLog('info', 'batch', `Queued #${b.ref} (active=${activeFlushes}/${config.maxConcurrentFlushes}, waiting=${flushQueue.length})`);
+    }
+    drainFlushQueue();
+  });
+}
+
+function drainFlushQueue() {
+  while (activeFlushes < config.maxConcurrentFlushes && flushQueue.length > 0) {
+    const job = flushQueue.shift();
+    activeFlushes++;
+    executeFlush(job.chatJid, job.b)
+      .then(job.resolve)
+      .catch(() => job.resolve(null))
+      .finally(() => {
+        activeFlushes--;
+        drainFlushQueue();
+      });
+  }
+}
+
+async function executeFlush(chatJid, b) {
   const rawText = b.texts.join('\n\n');
   const imagesCount = b.media.filter((m) => m.type === 'image').length;
   const videosCount = b.media.filter((m) => m.type === 'video').length;
@@ -201,7 +305,8 @@ export async function flushBatch(chatJid) {
       addLog('warn', 'cms', `Ref #${b.ref} analyzed, but CMS_TOKEN is empty — skipped CMS upload`);
     }
 
-    await sendTelegramSummary({
+    // Fire Telegram alert asynchronously (rate-limited queue reads photo bytes immediately)
+    void sendTelegramSummary({
       ref: b.ref,
       chatName: b.chatName,
       analysis,
@@ -233,7 +338,7 @@ export async function flushBatch(chatJid) {
       batches.delete(chatJid);
     }
     addLog('error', 'batch', `Failed #${b.ref}: ${err.message}`);
-    await sendTelegramText(`⚠️ *Bridge Error* · Ref \`#${b.ref}\`\n${err.message}`);
+    void sendTelegramText(`⚠️ *Bridge Error* · Ref \`#${b.ref}\`\n${err.message}`);
     broadcast();
     return record;
   }

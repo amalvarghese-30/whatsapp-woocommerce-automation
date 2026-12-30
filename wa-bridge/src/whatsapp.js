@@ -51,16 +51,38 @@ export function getChats() {
     });
 }
 
+let chatsEmitTimer = null;
+const CHATS_EMIT_DEBOUNCE_MS = 2500;
+
+function scheduleChatsEmit(immediate = false) {
+  if (immediate) {
+    if (chatsEmitTimer) {
+      clearTimeout(chatsEmitTimer);
+      chatsEmitTimer = null;
+    }
+    emitEvent('chats', getChats());
+    return;
+  }
+  if (chatsEmitTimer) return;
+  chatsEmitTimer = setTimeout(() => {
+    chatsEmitTimer = null;
+    emitEvent('chats', getChats());
+  }, CHATS_EMIT_DEBOUNCE_MS);
+}
+
 function recordChat(jid, name) {
-  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return;
+  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return false;
   const isGroup = jid.endsWith('@g.us');
   const existing = knownChats.get(jid);
+  const nextName = name || existing?.name || jid.split('@')[0];
+  const changed = !existing || (name && existing.name !== nextName);
   knownChats.set(jid, {
     jid,
-    name: name || existing?.name || jid.split('@')[0],
+    name: nextName,
     isGroup,
     lastSeen: Date.now(),
   });
+  return Boolean(changed);
 }
 
 function isAllowed(jid) {
@@ -192,17 +214,19 @@ export async function startWhatsApp() {
     });
 
     sock.ev.on('chats.upsert', (list) => {
+      let changed = false;
       for (const c of list || []) {
-        recordChat(c.id, c.name || c.subject);
+        if (recordChat(c.id, c.name || c.subject)) changed = true;
       }
-      emitEvent('chats', getChats());
+      if (changed) scheduleChatsEmit();
     });
 
     sock.ev.on('contacts.upsert', (list) => {
+      let changed = false;
       for (const c of list || []) {
-        recordChat(c.id, c.notify || c.name || c.verifiedName);
+        if (recordChat(c.id, c.notify || c.name || c.verifiedName)) changed = true;
       }
-      emitEvent('chats', getChats());
+      if (changed) scheduleChatsEmit();
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -215,11 +239,11 @@ export async function startWhatsApp() {
           if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) continue;
 
           // Always record chat so user can easily add it in the Allowlist UI
-          recordChat(jid, msg.pushName && !jid.endsWith('@g.us') ? msg.pushName : undefined);
+          const chatChanged = recordChat(jid, msg.pushName && !jid.endsWith('@g.us') ? msg.pushName : undefined);
 
           // Enforce strict privacy allowlist first
           if (!isAllowed(jid)) {
-            emitEvent('chats', getChats());
+            if (chatChanged) scheduleChatsEmit();
             continue;
           }
 

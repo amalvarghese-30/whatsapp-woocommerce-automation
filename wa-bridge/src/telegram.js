@@ -15,7 +15,42 @@ export function isTelegramConfigured() {
   return Boolean(config.telegramBotToken && config.telegramChatId);
 }
 
-async function tgCall(method, body, isForm = false) {
+const MIN_SEND_INTERVAL_MS = 3100; // ~19 msg/min (safely under Telegram's ~20 msg/min group limit)
+const sendQueue = [];
+let sendLoopRunning = false;
+let lastSendAt = 0;
+
+function enqueueSend(fn) {
+  return new Promise((resolve) => {
+    sendQueue.push({ fn, resolve });
+    drainSendQueue();
+  });
+}
+
+async function drainSendQueue() {
+  if (sendLoopRunning) return;
+  sendLoopRunning = true;
+  try {
+    while (sendQueue.length > 0) {
+      const waitMs = Math.max(0, lastSendAt + MIN_SEND_INTERVAL_MS - Date.now());
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      const item = sendQueue.shift();
+      try {
+        await item.fn();
+      } catch {
+        // errors logged inside item.fn
+      }
+      lastSendAt = Date.now();
+      item.resolve();
+    }
+  } finally {
+    sendLoopRunning = false;
+  }
+}
+
+async function tgCall(method, body, isForm = false, attempt = 1) {
   if (!config.telegramBotToken) return null;
   const res = await fetch(tgUrl(method), {
     method: 'POST',
@@ -24,6 +59,12 @@ async function tgCall(method, body, isForm = false) {
     signal: AbortSignal.timeout(20000),
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 429 && attempt < 3) {
+    const retryAfterSec = Math.max(1, Number(data?.parameters?.retry_after || 4));
+    addLog('warn', 'tg', `Rate limited (429) — retrying in ${retryAfterSec}s`);
+    await new Promise((r) => setTimeout(r, retryAfterSec * 1000));
+    return tgCall(method, body, isForm, attempt + 1);
+  }
   if (!res.ok || !data.ok) {
     throw new Error(`Telegram ${method}: ${data.description || `HTTP ${res.status}`}`);
   }
@@ -64,43 +105,55 @@ export async function sendTelegramSummary({ ref, chatName, analysis, imagesCount
       }
     : undefined;
 
-  try {
-    if (thumbPath && fs.existsSync(thumbPath)) {
-      const form = new FormData();
-      form.append('chat_id', config.telegramChatId);
-      form.append('caption', text);
-      form.append('parse_mode', 'Markdown');
-      if (replyMarkup) {
-        form.append('reply_markup', JSON.stringify(replyMarkup));
-      }
-      const bytes = fs.readFileSync(thumbPath);
-      form.append('photo', new Blob([bytes], { type: 'image/jpeg' }), 'preview.jpg');
-      await tgCall('sendPhoto', form, true);
-    } else {
-      await tgCall('sendMessage', {
-        chat_id: config.telegramChatId,
-        text,
-        parse_mode: 'Markdown',
-        reply_markup: replyMarkup,
-      });
+  let photoBytes = null;
+  if (thumbPath && fs.existsSync(thumbPath)) {
+    try {
+      photoBytes = fs.readFileSync(thumbPath);
+    } catch {
+      photoBytes = null;
     }
-    addLog('success', 'tg', `Sent summary to Telegram · Ref #${ref}`);
-  } catch (err) {
-    addLog('warn', 'tg', `Telegram send failed: ${err.message}`);
   }
+
+  return enqueueSend(async () => {
+    try {
+      if (photoBytes) {
+        const form = new FormData();
+        form.append('chat_id', config.telegramChatId);
+        form.append('caption', text);
+        form.append('parse_mode', 'Markdown');
+        if (replyMarkup) {
+          form.append('reply_markup', JSON.stringify(replyMarkup));
+        }
+        form.append('photo', new Blob([photoBytes], { type: 'image/jpeg' }), 'preview.jpg');
+        await tgCall('sendPhoto', form, true);
+      } else {
+        await tgCall('sendMessage', {
+          chat_id: config.telegramChatId,
+          text,
+          parse_mode: 'Markdown',
+          reply_markup: replyMarkup,
+        });
+      }
+      addLog('success', 'tg', `Sent summary to Telegram · Ref #${ref}`);
+    } catch (err) {
+      addLog('warn', 'tg', `Telegram send failed: ${err.message}`);
+    }
+  });
 }
 
 export async function sendTelegramText(text) {
   if (!isTelegramConfigured()) return;
-  try {
-    await tgCall('sendMessage', {
-      chat_id: config.telegramChatId,
-      text,
-      parse_mode: 'Markdown',
-    });
-  } catch (err) {
-    addLog('warn', 'tg', `Telegram message failed: ${err.message}`);
-  }
+  return enqueueSend(async () => {
+    try {
+      await tgCall('sendMessage', {
+        chat_id: config.telegramChatId,
+        text,
+        parse_mode: 'Markdown',
+      });
+    } catch (err) {
+      addLog('warn', 'tg', `Telegram message failed: ${err.message}`);
+    }
+  });
 }
 
 function escapeMd(str) {

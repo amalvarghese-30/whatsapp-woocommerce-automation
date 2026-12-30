@@ -33,6 +33,7 @@ const defaults = {
   cmsUrl: (process.env.CMS_URL || 'https://wp-staging.interntools.in').replace(/\/+$/, ''),
   cmsToken: (process.env.CMS_TOKEN || '').trim(),
   cmsMediaConcurrency: Math.max(1, Math.min(6, Number(process.env.CMS_MEDIA_CONCURRENCY || 3))),
+  maxConcurrentFlushes: Math.max(1, Math.min(10, Number(process.env.MAX_CONCURRENT_FLUSHES || 3))),
   aiGatewayUrl: (process.env.AI_GATEWAY_URL || '').trim(),
   aiGatewayKey: (process.env.AI_GATEWAY_KEY || '').trim(),
   aiGatewayModel: (process.env.AI_GATEWAY_MODEL || 'google/gemma-4-26B-A4B-it').trim(),
@@ -69,6 +70,7 @@ export function saveConfig(patch = {}) {
     'cmsUrl',
     'cmsToken',
     'cmsMediaConcurrency',
+    'maxConcurrentFlushes',
     'aiGatewayUrl',
     'aiGatewayKey',
     'aiGatewayModel',
@@ -84,6 +86,8 @@ export function saveConfig(patch = {}) {
         config[key] = Math.max(5, Math.min(600, Number(patch[key]) || 45));
       } else if (key === 'cmsMediaConcurrency') {
         config[key] = Math.max(1, Math.min(6, Number(patch[key]) || 3));
+      } else if (key === 'maxConcurrentFlushes') {
+        config[key] = Math.max(1, Math.min(10, Number(patch[key]) || 3));
       } else if (key === 'allowlist') {
         config[key] = Array.from(new Set((Array.isArray(patch[key]) ? patch[key] : []).map((s) => String(s).trim()).filter(Boolean)));
       } else if (key === 'cmsUrl') {
@@ -114,6 +118,7 @@ export function publicConfig() {
     cmsUrl: config.cmsUrl,
     cmsConfigured: Boolean(config.cmsUrl && config.cmsToken),
     cmsMediaConcurrency: config.cmsMediaConcurrency,
+    maxConcurrentFlushes: config.maxConcurrentFlushes,
     aiGatewayUrl: config.aiGatewayUrl,
     aiGatewayModel: config.aiGatewayModel,
     aiConfigured: Boolean(config.aiGatewayUrl && config.aiGatewayKey),

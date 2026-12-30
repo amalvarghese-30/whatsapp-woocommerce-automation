@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { config, publicConfig, saveConfig } from './config.js';
 import { addLog, bus, clearLogs, getLogs } from './logger.js';
-import { discardBatch, flushBatch, getBatchState, handleTelegramAction } from './batcher.js';
+import { discardBatch, flushBatch, getBatchState, handleTelegramAction, recoverPendingBatches } from './batcher.js';
 import { getChats, getWaState, resetWhatsAppSession, startWhatsApp, stopWhatsApp } from './whatsapp.js';
 import { startTelegramPolling, stopTelegramPolling } from './telegram.js';
 
@@ -127,6 +127,7 @@ app.post('/api/logs/clear', (_req, res) => {
 
 app.listen(config.port, config.host, () => {
   addLog('system', 'sys', `WA Bridge dashboard listening on http://${config.host}:${config.port}`);
+  recoverPendingBatches();
   startTelegramPolling(handleTelegramAction);
   startWhatsApp().catch((err) => addLog('error', 'wa', err.message));
 });
