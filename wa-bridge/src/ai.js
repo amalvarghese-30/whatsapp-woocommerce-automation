@@ -21,6 +21,38 @@ function extractPrice(text) {
   return '';
 }
 
+/**
+ * Remove standalone supplier price lines (e.g. "*250₹*", "🛍️ Price : 1350 /-",
+ * "MRP 1499") while preserving every other line, emoji, and line break verbatim.
+ */
+function stripPriceLines(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const kept = lines.filter((line) => {
+    const plain = line
+      .replace(/[*_~`]/g, '')
+      .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
+      .trim();
+    if (plain === '') return true;
+    // Standalone currency/amount line: "250₹", "₹1,350/-", "Rs. 599", "1350 /-"
+    if (/^(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:₹|rs\.?|inr|\/\-|\/)?$/i.test(plain) && /(?:₹|rs\.?|inr|\/\-)/i.test(plain)) {
+      return false;
+    }
+    // Labeled price line: "Price : 1350 /-", "MRP 1499", "Rate - 599", "Cost price: 250", "Wholesale: 300"
+    if (/^(?:mrp|price|rate|amount|selling\s*price|sale\s*price|discounted\s*price|offer\s*price|cost(?:\s*price)?|purchase\s*price|dealer\s*price|buying\s*price|wholesale(?:\s*price)?)\s*[:=\-]?\s*(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:₹|rs\.?|inr|\/\-|\/)?$/i.test(plain)) {
+      return false;
+    }
+    // Section header "PRICE AND MRP"
+    if (/^price\s+and\s+mrp$/i.test(plain)) {
+      return false;
+    }
+    return true;
+  });
+  return kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function fallbackTitle(text) {
   const lines = String(text || '')
     .replace(/[*_~`]/g, '')
@@ -52,10 +84,10 @@ function extractJson(text) {
 
 export async function analyzeProduct({ rawText, mediaCount = 0 }) {
   const detectedPrice = extractPrice(rawText);
-  const exactText = String(rawText || '').trim();
+  const exactText = stripPriceLines(rawText);
   const fallback = {
     title: fallbackTitle(rawText),
-    // Match sharpestbest.com: display the exact original WhatsApp text in short_description & description
+    // Match sharpestbest.com: exact original WhatsApp text with wholesale price line stripped
     short_description: exactText,
     description: exactText,
     category: '',
