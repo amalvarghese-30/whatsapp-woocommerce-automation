@@ -12,7 +12,13 @@ const PRODUCT_INDEX_FILE = path.join(DATA_DIR, 'product_index.json');
 const TITLE_MATCH_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
+const VENDOR_TAG_RE = /\b([A-Z]{2,5}-\d{2,5})\b/i;
 const TITLE_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'new', 'watch', 'set', 'pack', 'only', 'available', 'stock', 'live', 'video', 'same', 'best', 'quality', 'premium']);
+
+function extractVendorTag(value) {
+  const m = String(value || '').match(VENDOR_TAG_RE);
+  return m ? m[1].toUpperCase() : '';
+}
 const history = []; // recent completed submissions
 
 function loadProductIndex() {
@@ -226,6 +232,8 @@ function ensureBatch(chatJid, chatName) {
     media: [], // { type, name, mime, filePath, size }
     seenHashes: new Set(),
     sawTextAfterMedia: false,
+    senderName: '',
+    vendorTag: '',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     flushAt: Date.now() + config.batchWindowSeconds * 1000,
@@ -247,10 +255,14 @@ function scheduleFlush(b) {
   }, config.batchWindowSeconds * 1000);
 }
 
-export function addTextToBatch({ chatJid, chatName, text }) {
+export function addTextToBatch({ chatJid, chatName, senderName = '', text }) {
   const cleaned = String(text || '').trim();
   if (!cleaned) return;
   const b = ensureBatch(chatJid, chatName);
+  if (senderName && !b.senderName) b.senderName = senderName;
+  if (!b.vendorTag) {
+    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(cleaned);
+  }
   b.texts.push(cleaned);
   if (b.media.some((m) => m.type === 'image') && (cleaned.length >= 60 || PRICE_HINT_RE.test(cleaned))) {
     b.sawTextAfterMedia = true;
@@ -262,7 +274,7 @@ export function addTextToBatch({ chatJid, chatName, text }) {
   broadcast();
 }
 
-export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffer, hash, caption }) {
+export function addMediaToBatch({ chatJid, chatName, senderName = '', type, mime, fileName, buffer, hash, caption }) {
   // Rule 1: If the current batch already has images + a standalone description/price text
   // arrived after them (with at least a 4s pause so multi-photo albums never split mid-album),
   // and a NEW image arrives, flush the previous product immediately and start a fresh batch.
@@ -280,6 +292,10 @@ export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffe
   }
 
   const b = ensureBatch(chatJid, chatName);
+  if (senderName && !b.senderName) b.senderName = senderName;
+  if (!b.vendorTag) {
+    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(caption);
+  }
   if (hash && b.seenHashes.has(hash)) {
     addLog('info', 'batch', `[#${b.ref}] Skipped duplicate ${type} (${fileName})`);
     return;
@@ -531,7 +547,22 @@ async function executeFlush(chatJid, b) {
     }
 
     let cmsResult = null;
-    const retailerTag = String(config.vendorTags?.[b.chatJid] || '').trim();
+    const retailerTag = String(
+      config.vendorTags?.[b.chatJid] ||
+        b.vendorTag ||
+        extractVendorTag(b.senderName) ||
+        extractVendorTag(rawText) ||
+        ''
+    ).trim();
+    // Always include the seller/vendor tag inside WooCommerce product tags too (e.g. WTH-065)
+    if (retailerTag) {
+      const existingTags = Array.isArray(analysis.tags) ? analysis.tags : [];
+      const hasTag = existingTags.some((t) => String(t).trim().toLowerCase() === retailerTag.toLowerCase());
+      if (!hasTag) {
+        analysis.tags = [retailerTag, ...existingTags];
+      }
+      analysis.retailer_tag = retailerTag;
+    }
     const titleLower = String(analysis.title || '').trim().toLowerCase();
     const isBlankProduct =
       imagesCount > 0 &&

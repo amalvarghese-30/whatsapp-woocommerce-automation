@@ -86,6 +86,9 @@ export async function sendTelegramSummary({ ref, chatName, analysis, imagesCount
   if (analysis.category_path || analysis.category) {
     lines.push(`*Category:* ${escapeMd(analysis.category_path || analysis.category)}`);
   }
+  if (analysis.retailer_tag) {
+    lines.push(`*Vendor Tag:* \`${escapeMd(analysis.retailer_tag)}\``);
+  }
   lines.push(`*Media:* ${imagesCount} image${imagesCount === 1 ? '' : 's'}, ${videosCount} video${videosCount === 1 ? '' : 's'}`);
   if (analysis.tags?.length) {
     lines.push(`*Tags:* ${escapeMd(analysis.tags.slice(0, 6).join(', '))}`);

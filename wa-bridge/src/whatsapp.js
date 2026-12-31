@@ -277,6 +277,7 @@ export async function startWhatsApp() {
             addMediaToBatch({
               chatJid: jid,
               chatName,
+              senderName: msg.pushName || '',
               type: isVideo ? 'video' : 'image',
               mime,
               fileName,
@@ -288,6 +289,7 @@ export async function startWhatsApp() {
             addTextToBatch({
               chatJid: jid,
               chatName,
+              senderName: msg.pushName || '',
               text: text.trim(),
             });
           }
