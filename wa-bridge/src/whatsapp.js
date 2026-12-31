@@ -20,7 +20,9 @@ let lastError = null;
 let reconnectTimer = null;
 let stopping = false;
 
-const knownChats = new Map(); // jid -> { jid, name, isGroup, lastSeen }
+const knownChats = new Map(); // jid -> { jid, name, isGroup, isCommunity, isCommunityAnnounce, linkedParent, lastSeen }
+const parentByChild = new Map(); // child/announce JID -> linkedParent community JID
+const childrenByParent = new Map(); // parent community JID -> Set of child/announce JIDs
 
 function setStatus(next, extra = {}) {
   status = next;
@@ -70,16 +72,32 @@ function scheduleChatsEmit(immediate = false) {
   }, CHATS_EMIT_DEBOUNCE_MS);
 }
 
-function recordChat(jid, name) {
+function recordChat(jid, name, meta = {}) {
   if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return false;
   const isGroup = jid.endsWith('@g.us');
   const existing = knownChats.get(jid);
   const nextName = name || existing?.name || jid.split('@')[0];
-  const changed = !existing || (name && existing.name !== nextName);
+  const isCommunity = meta.isCommunity ?? existing?.isCommunity ?? false;
+  const isCommunityAnnounce = meta.isCommunityAnnounce ?? existing?.isCommunityAnnounce ?? false;
+  const linkedParent = meta.linkedParent ?? existing?.linkedParent ?? '';
+  if (linkedParent) {
+    parentByChild.set(jid, linkedParent);
+    if (!childrenByParent.has(linkedParent)) childrenByParent.set(linkedParent, new Set());
+    childrenByParent.get(linkedParent).add(jid);
+  }
+  const changed =
+    !existing ||
+    (name && existing.name !== nextName) ||
+    existing.isCommunity !== isCommunity ||
+    existing.isCommunityAnnounce !== isCommunityAnnounce ||
+    existing.linkedParent !== linkedParent;
   knownChats.set(jid, {
     jid,
     name: nextName,
     isGroup,
+    isCommunity,
+    isCommunityAnnounce,
+    linkedParent,
     lastSeen: Date.now(),
   });
   return Boolean(changed);
@@ -89,6 +107,16 @@ function isAllowed(jid) {
   if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) return false;
   if (config.allowlist.includes(jid)) return true;
   if (config.watchAllGroups && jid.endsWith('@g.us')) return true;
+  // Auto-match WhatsApp Community Announcements <-> Parent Community JIDs:
+  // If user allowlisted either one, accept messages from the linked announcement/parent channel.
+  const parent = parentByChild.get(jid);
+  if (parent && config.allowlist.includes(parent)) return true;
+  const children = childrenByParent.get(jid);
+  if (children) {
+    for (const childJid of children) {
+      if (config.allowlist.includes(childJid)) return true;
+    }
+  }
   return false;
 }
 
@@ -117,11 +145,16 @@ async function refreshGroups() {
   if (!sock || status !== 'connected') return;
   try {
     const groups = await sock.groupFetchAllParticipating();
+    let announceCount = 0;
     for (const [jid, meta] of Object.entries(groups || {})) {
-      recordChat(jid, meta?.subject || jid);
+      const isCommunity = Boolean(meta?.isCommunity);
+      const isCommunityAnnounce = Boolean(meta?.isCommunityAnnounce);
+      const linkedParent = String(meta?.linkedParent || '').trim();
+      if (isCommunityAnnounce) announceCount++;
+      recordChat(jid, meta?.subject || jid, { isCommunity, isCommunityAnnounce, linkedParent });
     }
     emitEvent('chats', getChats());
-    addLog('info', 'wa', `Synced ${Object.keys(groups || {}).length} WhatsApp groups for allowlist`);
+    addLog('info', 'wa', `Synced ${Object.keys(groups || {}).length} WhatsApp groups (${announceCount} community announcement channels)`);
   } catch (err) {
     addLog('warn', 'wa', `Could not fetch groups: ${err.message}`);
   }

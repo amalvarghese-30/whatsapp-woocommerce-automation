@@ -117,7 +117,7 @@ function renderChats() {
       (c) => `
       <div class="chat-row">
         <div style="flex:1;min-width:0;">
-          <div class="chat-name">${c.isGroup ? '👥 ' : '👤 '}${escapeHtml(c.name)}</div>
+          <div class="chat-name">${c.isGroup ? '👥 ' : '👤 '}${escapeHtml(c.name)}${c.isCommunityAnnounce ? ' <span class="badge" style="font-size:10px;padding:1px 5px;margin-left:4px;">Announcements</span>' : c.isCommunity ? ' <span class="badge" style="font-size:10px;padding:1px 5px;margin-left:4px;opacity:0.7;">Community</span>' : ''}</div>
           <div class="chat-jid">${escapeHtml(c.jid)}</div>
           ${c.allowed ? `<input class="input vendor-tag-input" type="text" data-jid="${escapeHtml(c.jid)}" value="${escapeHtml(vendorTags[c.jid] || '')}" placeholder="Vendor ID / SKU tag (optional)" style="margin-top:6px;padding:4px 8px;font-size:12px;max-width:220px;" />` : ''}
         </div>
