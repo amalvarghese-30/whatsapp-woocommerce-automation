@@ -281,6 +281,7 @@ final class Publisher
 
         $title = trim((string) ($row['title'] ?? 'Product'));
         $price = trim((string) ($row['sale_price'] ?? $row['mrp'] ?? $row['base_price'] ?? ''));
+        $vendorTag = trim((string) ($row['retailer_tag'] ?? ''));
         $mediaParts = [];
         if ($imageCount > 0) {
             $mediaParts[] = $imageCount . ' ' . ($imageCount === 1 ? 'image' : 'images');
@@ -293,6 +294,9 @@ final class Publisher
             '✅ Published Live · Ref #' . strtoupper($ref),
             'Product #' . ($productId ?: '?') . ($title !== '' ? ': ' . $title : ''),
         ];
+        if ($vendorTag !== '') {
+            $lines[] = 'Vendor Tag: ' . $vendorTag;
+        }
         if ($price !== '') {
             $lines[] = 'Price: ₹' . $price;
         }
@@ -349,6 +353,7 @@ final class Publisher
 
         $title = trim((string) ($row['title'] ?? 'Product'));
         $price = trim((string) ($row['sale_price'] ?? $row['mrp'] ?? $row['base_price'] ?? ''));
+        $vendorTag = trim((string) ($row['retailer_tag'] ?? ''));
         $mediaParts = [];
         if ($imageCount > 0) {
             $mediaParts[] = $imageCount . ' ' . ($imageCount === 1 ? 'image' : 'images');
@@ -361,6 +366,9 @@ final class Publisher
             '✅ Published Live · Ref #' . strtoupper($ref),
             'Product #' . ($productId ?: '?') . ($title !== '' ? ': ' . $title : ''),
         ];
+        if ($vendorTag !== '') {
+            $lines[] = 'Vendor Tag: ' . $vendorTag;
+        }
         if ($price !== '') {
             $lines[] = 'Price: ₹' . $price;
         }

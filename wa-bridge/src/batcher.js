@@ -529,7 +529,16 @@ async function executeFlush(chatJid, b) {
       if (queuedRepublish) parts.push('auto-republish queued');
       if (skippedPublished) parts.push('note: upload updated Rest.php on sharpestbest.com to attach new media to already-published products');
       if (parts.length > 0) {
-        void sendTelegramText(`🔄 *Updated Existing Product · Ref \`#${targetProduct.ref}\`*\n${b.chatName}: ${parts.join(' · ')}`);
+        const vTag = String(
+          config.vendorTags?.[b.chatJid] ||
+            b.vendorTag ||
+            targetProduct.analysis?.retailer_tag ||
+            extractVendorTag(b.senderName) ||
+            extractVendorTag(rawText) ||
+            ''
+        ).trim();
+        const tagLine = vTag ? `\n*Vendor Tag:* \`${vTag}\`` : '';
+        void sendTelegramText(`🔄 *Updated Existing Product · Ref \`#${targetProduct.ref}\`*${tagLine}\n${b.chatName}: ${parts.join(' · ')}`);
       }
 
       record.status = 'MERGED_TO_' + targetProduct.ref;
