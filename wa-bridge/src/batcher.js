@@ -176,7 +176,8 @@ export function addTextToBatch({ chatJid, chatName, text }) {
 }
 
 export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffer, hash, caption }) {
-  // Rule 1: If the current batch already has images + a real description/price after them,
+  // Rule 1: If the current batch already has images + a standalone description/price text
+  // arrived after them (with at least a 4s pause so multi-photo albums never split mid-album),
   // and a NEW image arrives, flush the previous product immediately and start a fresh batch.
   const existing = batches.get(chatJid);
   if (
@@ -184,7 +185,8 @@ export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffe
     !existing.processing &&
     type === 'image' &&
     existing.sawTextAfterMedia &&
-    existing.media.some((m) => m.type === 'image')
+    existing.media.some((m) => m.type === 'image') &&
+    Date.now() - existing.updatedAt >= 4000
   ) {
     addLog('info', 'batch', `[#${existing.ref}] New product image detected — splitting & flushing previous batch`);
     void flushBatch(chatJid);
@@ -208,11 +210,7 @@ export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffe
     size: buffer.length,
   });
   if (caption && String(caption).trim()) {
-    const cap = String(caption).trim();
-    b.texts.push(cap);
-    if (type === 'image' && (cap.length >= 60 || PRICE_HINT_RE.test(cap))) {
-      b.sawTextAfterMedia = true;
-    }
+    b.texts.push(String(caption).trim());
   }
   b.updatedAt = Date.now();
   persistBatchMeta(b);
