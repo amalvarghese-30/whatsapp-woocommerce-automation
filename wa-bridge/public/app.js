@@ -5,6 +5,7 @@ const state = {
   batches: { active: [], history: [] },
   logs: [],
   chatFilter: 'all',
+  chatQuery: '',
   logScope: 'all',
 };
 
@@ -89,12 +90,28 @@ function renderChats() {
     }
   }
 
+  const vendorTags = state.config?.vendorTags || {};
+  const q = String(state.chatQuery || '').trim().toLowerCase();
+  if (q) {
+    items = items.filter((c) => {
+      const name = String(c.name || '').toLowerCase();
+      const jid = String(c.jid || '').toLowerCase();
+      const tag = String(vendorTags[c.jid] || '').toLowerCase();
+      return name.includes(q) || jid.includes(q) || tag.includes(q);
+    });
+  }
+
   if (!items.length) {
-    list.innerHTML = `<div class="empty-state">${state.wa.status === 'connected' ? 'No matching chats yet. Send a message in a supplier chat to see it appear.' : 'Connect WhatsApp to load groups and active chats.'}</div>`;
+    list.innerHTML = `<div class="empty-state">${
+      q
+        ? `No chats matching "${escapeHtml(state.chatQuery)}".`
+        : state.wa.status === 'connected'
+          ? 'No matching chats yet. Send a message in a supplier chat to see it appear.'
+          : 'Connect WhatsApp to load groups and active chats.'
+    }</div>`;
     return;
   }
 
-  const vendorTags = state.config?.vendorTags || {};
   list.innerHTML = items
     .map(
       (c) => `
@@ -112,11 +129,17 @@ function renderChats() {
   list.querySelectorAll('.chat-toggle').forEach((input) => {
     input.addEventListener('change', async () => {
       const jid = input.dataset.jid;
-      await fetch('api/allowlist/toggle', {
+      const res = await fetch('api/allowlist/toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jid }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (data?.config) state.config = data.config;
+      if (data?.chats) {
+        state.chats = data.chats;
+        renderChats();
+      }
     });
   });
 
@@ -124,11 +147,15 @@ function renderChats() {
     const saveTag = async () => {
       const jid = input.dataset.jid;
       const tag = input.value.trim();
-      await fetch('api/allowlist/vendor-tag', {
+      const res = await fetch('api/allowlist/vendor-tag', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jid, tag }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (data?.config) {
+        state.config = data.config;
+      }
     };
     input.addEventListener('blur', saveTag);
     input.addEventListener('keydown', (e) => {
@@ -245,20 +272,48 @@ document.querySelectorAll('.tf-btn').forEach((btn) =>
 
 el('clearLogsBtn').addEventListener('click', () => fetch('api/logs/clear', { method: 'POST' }));
 
+el('chatSearchInput').addEventListener('input', (e) => {
+  state.chatQuery = e.target.value;
+  renderChats();
+});
+
 el('reconnectBtn').addEventListener('click', () => {
+  if (state.wa?.status === 'connected') {
+    const ok = window.confirm('Unlink the current WhatsApp session and generate a new QR code?');
+    if (!ok) return;
+  }
   fetch('api/wa/reconnect', { method: 'POST' });
 });
 
 el('manualJidForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const input = el('manualJidInput');
+  const fb = el('manualJidFeedback');
   const jid = input.value.trim();
   if (!jid) return;
-  await fetch('api/allowlist/toggle', {
+  const res = await fetch('api/allowlist/toggle', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jid }),
   });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.ok === false) {
+    fb.textContent = data?.error || 'Could not add JID.';
+    fb.style.color = '#ff3b30';
+    fb.style.display = 'block';
+    return;
+  }
+  if (data?.config) state.config = data.config;
+  if (data?.chats) {
+    state.chats = data.chats;
+    renderChats();
+  }
+  fb.textContent = `${data.allowed ? 'Added' : 'Removed'} ${jid}.`;
+  fb.style.color = '';
+  fb.style.display = 'block';
+  setTimeout(() => {
+    fb.style.display = 'none';
+  }, 3500);
   input.value = '';
 });
 
@@ -287,6 +342,11 @@ el('closeSettingsBtn').addEventListener('click', closeSettings);
 el('cancelSettingsBtn').addEventListener('click', closeSettings);
 el('settingsBackdrop').addEventListener('click', (e) => {
   if (e.target === el('settingsBackdrop')) closeSettings();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !el('settingsBackdrop').classList.contains('hidden')) {
+    closeSettings();
+  }
 });
 
 el('settingsForm').addEventListener('submit', async (e) => {

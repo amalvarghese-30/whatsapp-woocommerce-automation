@@ -103,10 +103,15 @@
             </div>
           </div>
 
+          <div class="inline-form" style="margin-bottom:8px;">
+            <input id="chatSearchInput" class="input" type="search" placeholder="Search groups, chats, JID or vendor tag…" autocomplete="off" />
+          </div>
+
           <form id="manualJidForm" class="inline-form">
             <input id="manualJidInput" class="input" type="text" placeholder="Add JID manually (e.g. 1203630...@g.us)" />
             <button class="btn btn-primary btn-sm" type="submit">Add</button>
           </form>
+          <p id="manualJidFeedback" class="muted" style="font-size:12px;margin:4px 0 8px;display:none;"></p>
 
           <div id="chatList" class="chat-list">
             <div class="empty-state">Connect WhatsApp to load groups and active chats.</div>
