@@ -170,6 +170,9 @@ function escapeMd(str) {
 
 export function startTelegramPolling(onAction) {
   actionHandler = onAction;
+  if (String(process.env.TELEGRAM_POLL || 'true').toLowerCase() === 'false') {
+    return;
+  }
   if (polling) return;
   polling = true;
   tickPoll();
