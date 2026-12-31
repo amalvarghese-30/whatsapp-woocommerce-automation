@@ -258,7 +258,7 @@ export async function startWhatsApp() {
       logger,
       printQRInTerminal: false,
       markOnlineOnConnect: false, // stay passive / receive-only
-      syncFullHistory: false,
+      syncFullHistory: true,
       browser: ['WA Bridge', 'macOS', '15.0'],
     });
 
@@ -330,6 +330,9 @@ export async function startWhatsApp() {
       for (const c of contacts || []) {
         recordContactName(c);
         if (recordChat(c.id, c.name || c.verifiedName || c.notify)) changed = true;
+      }
+      if ((contacts || []).length > 0) {
+        addLog('info', 'wa', `Synced ${contacts.length} contacts from WhatsApp history (${contactNames.size} saved in cache)`);
       }
       if (changed) scheduleChatsEmit();
     });
