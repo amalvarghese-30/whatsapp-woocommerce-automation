@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
@@ -8,7 +9,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import QRCode from 'qrcode';
-import { AUTH_DIR, config } from './config.js';
+import { AUTH_DIR, DATA_DIR, config } from './config.js';
 import { addLog, emitEvent } from './logger.js';
 import { addMediaToBatch, addTextToBatch } from './batcher.js';
 
@@ -23,6 +24,76 @@ let stopping = false;
 const knownChats = new Map(); // jid -> { jid, name, isGroup, isCommunity, isCommunityAnnounce, linkedParent, lastSeen }
 const parentByChild = new Map(); // child/announce JID -> linkedParent community JID
 const childrenByParent = new Map(); // parent community JID -> Set of child/announce JIDs
+const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
+const contactNames = new Map(); // jid (or lid) -> saved contact name from phone address book
+let contactsSaveTimer = null;
+
+function loadContactNames() {
+  try {
+    if (!fs.existsSync(CONTACTS_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(CONTACTS_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [jid, name] of Object.entries(raw)) {
+        if (jid && typeof name === 'string' && name.trim()) {
+          contactNames.set(jid, name.trim());
+        }
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function scheduleSaveContacts() {
+  if (contactsSaveTimer) return;
+  contactsSaveTimer = setTimeout(() => {
+    contactsSaveTimer = null;
+    try {
+      const tmp = `${CONTACTS_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(contactNames), null, 2));
+      fs.renameSync(tmp, CONTACTS_FILE);
+    } catch {
+      // non-fatal
+    }
+  }, 3000);
+}
+
+function recordContactName(contact) {
+  if (!contact) return;
+  const saved = String(contact.name || contact.verifiedName || contact.notify || '').trim();
+  if (!saved) return;
+  // Prefer phone's saved address-book name (`contact.name`) over self-set `notify`
+  const prefer = Boolean(contact.name);
+  let changed = false;
+  for (const key of [contact.id, contact.lid, contact.phoneNumber].filter(Boolean)) {
+    const k = String(key).trim();
+    if (!k) continue;
+    const existing = contactNames.get(k);
+    if (!existing || (prefer && existing !== saved)) {
+      contactNames.set(k, saved);
+      changed = true;
+    }
+  }
+  if (changed) scheduleSaveContacts();
+}
+
+function resolveSenderLabel(msg) {
+  const keys = [
+    msg.key?.participant,
+    msg.key?.participantPn,
+    msg.key?.remoteJid,
+  ].filter(Boolean);
+  const parts = [];
+  for (const k of keys) {
+    const saved = contactNames.get(String(k));
+    if (saved && !parts.includes(saved)) parts.push(saved);
+  }
+  const push = String(msg.pushName || '').trim();
+  if (push && !parts.includes(push)) parts.push(push);
+  return parts.join(' | ');
+}
+
+loadContactNames();
 
 function setStatus(next, extra = {}) {
   status = next;
@@ -254,10 +325,31 @@ export async function startWhatsApp() {
       if (changed) scheduleChatsEmit();
     });
 
+    sock.ev.on('messaging-history.set', ({ contacts }) => {
+      let changed = false;
+      for (const c of contacts || []) {
+        recordContactName(c);
+        if (recordChat(c.id, c.name || c.verifiedName || c.notify)) changed = true;
+      }
+      if (changed) scheduleChatsEmit();
+    });
+
     sock.ev.on('contacts.upsert', (list) => {
       let changed = false;
       for (const c of list || []) {
+        recordContactName(c);
         if (recordChat(c.id, c.notify || c.name || c.verifiedName)) changed = true;
+      }
+      if (changed) scheduleChatsEmit();
+    });
+
+    sock.ev.on('contacts.update', (list) => {
+      let changed = false;
+      for (const c of list || []) {
+        recordContactName(c);
+        if (c.id && (c.name || c.verifiedName || c.notify)) {
+          if (recordChat(c.id, c.name || c.verifiedName || c.notify)) changed = true;
+        }
       }
       if (changed) scheduleChatsEmit();
     });
@@ -310,7 +402,7 @@ export async function startWhatsApp() {
             addMediaToBatch({
               chatJid: jid,
               chatName,
-              senderName: msg.pushName || '',
+              senderName: resolveSenderLabel(msg),
               type: isVideo ? 'video' : 'image',
               mime,
               fileName,
@@ -322,7 +414,7 @@ export async function startWhatsApp() {
             addTextToBatch({
               chatJid: jid,
               chatName,
-              senderName: msg.pushName || '',
+              senderName: resolveSenderLabel(msg),
               text: text.trim(),
             });
           }
