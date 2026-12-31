@@ -3,10 +3,13 @@ import path from 'node:path';
 import { config, MEDIA_DIR } from './config.js';
 import { addLog, emitEvent } from './logger.js';
 import { analyzeProduct } from './ai.js';
-import { generateRef, pushBatchToCms } from './cmsClient.js';
+import { generateRef, pushBatchToCms, uploadMediaItem } from './cmsClient.js';
 import { sendTelegramSummary, sendTelegramText } from './telegram.js';
 
 const batches = new Map(); // chatJid -> batch
+const lastSentByChat = new Map(); // chatJid -> { ref, chatName, rawText, analysis, imagesCount, videosCount, sentAt }
+const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
 const history = []; // recent completed submissions
 const MAX_HISTORY = 30;
 const flushQueue = []; // FIFO queue of batches waiting for a flush slot
@@ -135,6 +138,7 @@ function ensureBatch(chatJid, chatName) {
     texts: [],
     media: [], // { type, name, mime, filePath, size }
     seenHashes: new Set(),
+    sawTextAfterMedia: false,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     flushAt: Date.now() + config.batchWindowSeconds * 1000,
@@ -161,6 +165,9 @@ export function addTextToBatch({ chatJid, chatName, text }) {
   if (!cleaned) return;
   const b = ensureBatch(chatJid, chatName);
   b.texts.push(cleaned);
+  if (b.media.some((m) => m.type === 'image') && (cleaned.length >= 60 || PRICE_HINT_RE.test(cleaned))) {
+    b.sawTextAfterMedia = true;
+  }
   b.updatedAt = Date.now();
   persistBatchMeta(b);
   scheduleFlush(b);
@@ -169,6 +176,20 @@ export function addTextToBatch({ chatJid, chatName, text }) {
 }
 
 export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffer, hash, caption }) {
+  // Rule 1: If the current batch already has images + a real description/price after them,
+  // and a NEW image arrives, flush the previous product immediately and start a fresh batch.
+  const existing = batches.get(chatJid);
+  if (
+    existing &&
+    !existing.processing &&
+    type === 'image' &&
+    existing.sawTextAfterMedia &&
+    existing.media.some((m) => m.type === 'image')
+  ) {
+    addLog('info', 'batch', `[#${existing.ref}] New product image detected — splitting & flushing previous batch`);
+    void flushBatch(chatJid);
+  }
+
   const b = ensureBatch(chatJid, chatName);
   if (hash && b.seenHashes.has(hash)) {
     addLog('info', 'batch', `[#${b.ref}] Skipped duplicate ${type} (${fileName})`);
@@ -187,7 +208,11 @@ export function addMediaToBatch({ chatJid, chatName, type, mime, fileName, buffe
     size: buffer.length,
   });
   if (caption && String(caption).trim()) {
-    b.texts.push(String(caption).trim());
+    const cap = String(caption).trim();
+    b.texts.push(cap);
+    if (type === 'image' && (cap.length >= 60 || PRICE_HINT_RE.test(cap))) {
+      b.sawTextAfterMedia = true;
+    }
   }
   b.updatedAt = Date.now();
   persistBatchMeta(b);
@@ -270,6 +295,96 @@ async function executeFlush(chatJid, b) {
 
   try {
     addLog('info', 'batch', `Flushing #${b.ref} (${imagesCount} img, ${videosCount} vid, ${b.texts.length} text)`);
+
+    // Rule 2: Late video-only or text-only follow-up within 10 min of an image batch
+    // from the same group -> attach to that previous ref instead of creating a broken 0-image entry.
+    const prev = lastSentByChat.get(chatJid);
+    if (
+      imagesCount === 0 &&
+      prev &&
+      prev.imagesCount > 0 &&
+      Date.now() - prev.sentAt <= LATE_ATTACH_WINDOW_MS &&
+      config.cmsUrl &&
+      config.cmsToken
+    ) {
+      let attachedVid = 0;
+      let skippedPublished = false;
+      for (let i = 0; i < b.media.length; i++) {
+        try {
+          await uploadMediaItem(prev.ref, b.media[i], prev.imagesCount + prev.videosCount + i);
+          attachedVid++;
+        } catch (err) {
+          if (/409|published submissions cannot accept/i.test(err.message)) {
+            skippedPublished = true;
+          } else {
+            addLog('warn', 'cms', `Late media attach failed for #${prev.ref}: ${err.message}`);
+          }
+        }
+      }
+      prev.videosCount += attachedVid;
+      prev.sentAt = Date.now();
+
+      let updatedText = false;
+      if (rawText.trim()) {
+        const mergedText = [prev.rawText, rawText].filter(Boolean).join('\n\n');
+        const reAnalysis = await analyzeProduct({ rawText: mergedText, mediaCount: prev.imagesCount + prev.videosCount });
+        const patch = {
+          ref: prev.ref,
+          title: reAnalysis.title,
+          description: reAnalysis.description,
+          short_description: reAnalysis.short_description,
+          ai_tags: reAnalysis.tags || [],
+          category_id: Number(reAnalysis.category_id || 0),
+          category_label: reAnalysis.category_label || reAnalysis.category || '',
+          audience: reAnalysis.audience || 'unknown',
+          mrp: reAnalysis.mrp || prev.analysis?.mrp || '',
+          base_price: reAnalysis.base_price || reAnalysis.mrp || prev.analysis?.base_price || '',
+          raw_text: mergedText,
+          analysis: reAnalysis,
+        };
+        try {
+          const r = await fetch(`${config.cmsUrl}/wp-json/wa-cms/v1/intake`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-WA-CMS-TOKEN': config.cmsToken,
+            },
+            body: JSON.stringify(patch),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (r.ok) {
+            prev.rawText = mergedText;
+            prev.analysis = reAnalysis;
+            updatedText = true;
+          }
+        } catch (err) {
+          addLog('warn', 'cms', `Late text update failed for #${prev.ref}: ${err.message}`);
+        }
+      }
+
+      addLog('success', 'batch', `Merged late follow-up into #${prev.ref} (${attachedVid} vid attached, textUpdated=${updatedText})`);
+      const parts = [];
+      if (attachedVid > 0) parts.push(`${attachedVid} video${attachedVid === 1 ? '' : 's'}`);
+      if (updatedText) parts.push('updated description/price');
+      if (skippedPublished) parts.push('note: product already published so new video could not be added');
+      if (parts.length > 0) {
+        void sendTelegramText(`📎 *Attached Follow-Up to Ref \`#${prev.ref}\`*\n${b.chatName}: ${parts.join(' + ')}`);
+      }
+
+      record.status = 'MERGED_TO_' + prev.ref;
+      record.title = prev.analysis?.title || 'Follow-up';
+      history.unshift(record);
+      if (history.length > MAX_HISTORY) history.pop();
+      if (batches.get(chatJid) === b) batches.delete(chatJid);
+      try {
+        fs.rmSync(b.dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
+      }
+      broadcast();
+      return record;
+    }
+
     const analysis = rawText.trim()
       ? await analyzeProduct({ rawText, mediaCount: b.media.length })
       : {
@@ -317,6 +432,18 @@ async function executeFlush(chatJid, b) {
     } else {
       record.status = 'STAGED_ONLY';
       addLog('warn', 'cms', `Ref #${b.ref} analyzed, but CMS_TOKEN is empty — skipped CMS upload`);
+    }
+
+    if (imagesCount > 0 && cmsResult?.ref) {
+      lastSentByChat.set(chatJid, {
+        ref: cmsResult.ref,
+        chatName: b.chatName,
+        rawText,
+        analysis,
+        imagesCount,
+        videosCount,
+        sentAt: Date.now(),
+      });
     }
 
     // Fire Telegram alert asynchronously (rate-limited queue reads photo bytes immediately)

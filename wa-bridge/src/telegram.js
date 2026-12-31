@@ -97,16 +97,18 @@ export async function sendTelegramSummary({ ref, chatName, analysis, imagesCount
   }
 
   const text = lines.join('\n');
-  const replyMarkup = requireApproval
-    ? {
-        inline_keyboard: [
-          [
-            { text: '✅ Approve & Publish', callback_data: `approve:${ref}` },
-            { text: '🗑 Skip', callback_data: `skip:${ref}` },
+  // Never offer Approve & Publish on 0-image batches (WooCommerce rejects them).
+  const replyMarkup =
+    requireApproval && imagesCount > 0
+      ? {
+          inline_keyboard: [
+            [
+              { text: '✅ Approve & Publish', callback_data: `approve:${ref}` },
+              { text: '🗑 Skip', callback_data: `skip:${ref}` },
+            ],
           ],
-        ],
-      }
-    : undefined;
+        }
+      : undefined;
 
   let photoBytes = null;
   if (thumbPath && fs.existsSync(thumbPath)) {
