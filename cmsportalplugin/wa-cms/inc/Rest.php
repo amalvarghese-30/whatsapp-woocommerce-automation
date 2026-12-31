@@ -137,7 +137,9 @@ final class Rest
         }
 
         $status = strtoupper((string) ($row['status'] ?? 'NEW'));
-        if ($status === 'PUBLISHED') {
+        $json = $request->get_json_params();
+        $forceRepublish = (is_array($json) && !empty($json['force_republish'])) || !empty($request->get_param('force_republish'));
+        if ($status === 'PUBLISHED' && !$forceRepublish) {
             return new WP_REST_Response([
                 'ok' => true,
                 'published' => true,

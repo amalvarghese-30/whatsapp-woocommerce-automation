@@ -478,17 +478,39 @@ async function executeFlush(chatJid, b) {
         }
       }
 
+      let queuedRepublish = false;
+      if (attachedImg > 0 || attachedVid > 0 || updatedInfo) {
+        try {
+          const fin = await fetch(`${config.cmsUrl}/wp-json/wa-cms/v1/intake/${targetProduct.ref}/finalize`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-WA-CMS-TOKEN': config.cmsToken,
+            },
+            body: JSON.stringify({ force_republish: true }),
+            signal: AbortSignal.timeout(20000),
+          });
+          const finJson = await fin.json().catch(() => ({}));
+          if (fin.ok && finJson.queued) {
+            queuedRepublish = true;
+          }
+        } catch (err) {
+          addLog('warn', 'cms', `Auto-republish trigger failed for #${targetProduct.ref}: ${err.message}`);
+        }
+      }
+
       upsertProductIndex(targetProduct);
       const matchReason = titleMatch ? 'title match' : 'follow-up';
       addLog(
         'success',
         'batch',
-        `Updated existing #${targetProduct.ref} (${matchReason}: +${attachedImg} img, +${attachedVid} vid, infoUpdated=${updatedInfo})`
+        `Updated existing #${targetProduct.ref} (${matchReason}: +${attachedImg} img, +${attachedVid} vid, infoUpdated=${updatedInfo}, republish=${queuedRepublish})`
       );
       const parts = [];
       if (attachedImg > 0) parts.push(`+${attachedImg} image${attachedImg === 1 ? '' : 's'}`);
       if (attachedVid > 0) parts.push(`+${attachedVid} video${attachedVid === 1 ? '' : 's'}`);
       if (updatedInfo) parts.push(analysis.mrp ? `updated info & price (₹${analysis.mrp})` : 'updated info/description');
+      if (queuedRepublish) parts.push('auto-republish queued');
       if (skippedPublished) parts.push('note: upload updated Rest.php on sharpestbest.com to attach new media to already-published products');
       if (parts.length > 0) {
         void sendTelegramText(`🔄 *Updated Existing Product · Ref \`#${targetProduct.ref}\`*\n${b.chatName}: ${parts.join(' · ')}`);
