@@ -139,7 +139,7 @@ export async function fetchCategories({ force = false } = {}) {
   }
 }
 
-export async function uploadMediaItem(ref, item, sortOrder) {
+export async function uploadMediaItem(ref, item, sortOrder, { allowUpdate = false } = {}) {
   const binary = fs.readFileSync(item.filePath);
   const base64 = binary.toString('base64');
   const checksum = sha256(base64); // Rest.php verifies hash('sha256', $base64)
@@ -154,6 +154,7 @@ export async function uploadMediaItem(ref, item, sortOrder) {
       sort_order: sortOrder,
       is_primary: sortOrder === 0 && item.type === 'image' ? 1 : 0,
       include_in_product: true,
+      ...(allowUpdate ? { allow_update: true } : {}),
     });
   }
 
@@ -184,6 +185,7 @@ export async function uploadMediaItem(ref, item, sortOrder) {
             sort_order: sortOrder,
             is_primary: sortOrder === 0 && item.type === 'image' ? 1 : 0,
             include_in_product: true,
+            ...(allowUpdate ? { allow_update: true } : {}),
           }
         : {}),
     });

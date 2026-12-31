@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, MEDIA_DIR } from './config.js';
+import { config, DATA_DIR, MEDIA_DIR } from './config.js';
 import { addLog, emitEvent } from './logger.js';
 import { analyzeProduct } from './ai.js';
 import { generateRef, pushBatchToCms, uploadMediaItem } from './cmsClient.js';
@@ -8,9 +8,96 @@ import { sendTelegramSummary, sendTelegramText } from './telegram.js';
 
 const batches = new Map(); // chatJid -> batch
 const lastSentByChat = new Map(); // chatJid -> { ref, chatName, rawText, analysis, imagesCount, videosCount, sentAt }
+const PRODUCT_INDEX_FILE = path.join(DATA_DIR, 'product_index.json');
+const TITLE_MATCH_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
+const TITLE_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'new', 'watch', 'set', 'pack', 'only', 'available', 'stock', 'live', 'video', 'same', 'best', 'quality', 'premium']);
 const history = []; // recent completed submissions
+
+function loadProductIndex() {
+  try {
+    if (!fs.existsSync(PRODUCT_INDEX_FILE)) return [];
+    const list = JSON.parse(fs.readFileSync(PRODUCT_INDEX_FILE, 'utf8'));
+    if (!Array.isArray(list)) return [];
+    const cutoff = Date.now() - TITLE_MATCH_WINDOW_MS;
+    return list.filter((item) => item && item.ref && item.title && (item.sentAt || 0) >= cutoff);
+  } catch {
+    return [];
+  }
+}
+
+let productIndex = loadProductIndex();
+
+function saveProductIndex() {
+  try {
+    const cutoff = Date.now() - TITLE_MATCH_WINDOW_MS;
+    productIndex = productIndex.filter((item) => (item.sentAt || 0) >= cutoff).slice(-200);
+    const tmp = `${PRODUCT_INDEX_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(productIndex, null, 2));
+    fs.renameSync(tmp, PRODUCT_INDEX_FILE);
+  } catch {
+    // non-fatal
+  }
+}
+
+function normalizeTitle(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function titleTokens(str) {
+  return normalizeTitle(str)
+    .split(' ')
+    .filter((w) => w.length >= 2 && !TITLE_STOPWORDS.has(w));
+}
+
+function findMatchingProductByTitle(title, excludeRef = '') {
+  const norm = normalizeTitle(title);
+  if (!norm || norm === 'new product' || norm === 'unknown product' || norm.length < 6) {
+    return null;
+  }
+  const tokens = titleTokens(title);
+  const cutoff = Date.now() - TITLE_MATCH_WINDOW_MS;
+
+  // Search newest first
+  for (let i = productIndex.length - 1; i >= 0; i--) {
+    const entry = productIndex[i];
+    if (!entry || entry.ref === excludeRef || (entry.sentAt || 0) < cutoff) continue;
+    const entryNorm = normalizeTitle(entry.title);
+    if (!entryNorm) continue;
+    if (entryNorm === norm) return entry;
+
+    const entryTokens = titleTokens(entry.title);
+    if (tokens.length < 3 || entryTokens.length < 3) continue;
+    const setA = new Set(tokens);
+    const setB = new Set(entryTokens);
+    let overlap = 0;
+    for (const t of setA) {
+      if (setB.has(t)) overlap++;
+    }
+    const minLen = Math.min(setA.size, setB.size);
+    const unionLen = setA.size + setB.size - overlap;
+    // Strong overlap: either >= 75% Jaccard OR the shorter title is fully contained (>= 85%)
+    if (unionLen > 0 && (overlap / unionLen >= 0.72 || overlap / minLen >= 0.85)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function upsertProductIndex(entry) {
+  const existingIdx = productIndex.findIndex((p) => p.ref === entry.ref);
+  if (existingIdx >= 0) {
+    productIndex[existingIdx] = { ...productIndex[existingIdx], ...entry, sentAt: Date.now() };
+  } else {
+    productIndex.push({ ...entry, sentAt: Date.now() });
+  }
+  saveProductIndex();
+}
 const MAX_HISTORY = 30;
 const flushQueue = []; // FIFO queue of batches waiting for a flush slot
 let activeFlushes = 0;
@@ -294,95 +381,7 @@ async function executeFlush(chatJid, b) {
   try {
     addLog('info', 'batch', `Flushing #${b.ref} (${imagesCount} img, ${videosCount} vid, ${b.texts.length} text)`);
 
-    // Rule 2: Late video-only or text-only follow-up within 10 min of an image batch
-    // from the same group -> attach to that previous ref instead of creating a broken 0-image entry.
-    const prev = lastSentByChat.get(chatJid);
-    if (
-      imagesCount === 0 &&
-      prev &&
-      prev.imagesCount > 0 &&
-      Date.now() - prev.sentAt <= LATE_ATTACH_WINDOW_MS &&
-      config.cmsUrl &&
-      config.cmsToken
-    ) {
-      let attachedVid = 0;
-      let skippedPublished = false;
-      for (let i = 0; i < b.media.length; i++) {
-        try {
-          await uploadMediaItem(prev.ref, b.media[i], prev.imagesCount + prev.videosCount + i);
-          attachedVid++;
-        } catch (err) {
-          if (/409|published submissions cannot accept/i.test(err.message)) {
-            skippedPublished = true;
-          } else {
-            addLog('warn', 'cms', `Late media attach failed for #${prev.ref}: ${err.message}`);
-          }
-        }
-      }
-      prev.videosCount += attachedVid;
-      prev.sentAt = Date.now();
-
-      let updatedText = false;
-      if (rawText.trim()) {
-        const mergedText = [prev.rawText, rawText].filter(Boolean).join('\n\n');
-        const reAnalysis = await analyzeProduct({ rawText: mergedText, mediaCount: prev.imagesCount + prev.videosCount });
-        const patch = {
-          ref: prev.ref,
-          title: reAnalysis.title,
-          description: reAnalysis.description,
-          short_description: reAnalysis.short_description,
-          ai_tags: reAnalysis.tags || [],
-          category_id: Number(reAnalysis.category_id || 0),
-          category_label: reAnalysis.category_label || reAnalysis.category || '',
-          audience: reAnalysis.audience || 'unknown',
-          mrp: reAnalysis.mrp || prev.analysis?.mrp || '',
-          base_price: reAnalysis.base_price || reAnalysis.mrp || prev.analysis?.base_price || '',
-          raw_text: mergedText,
-          analysis: reAnalysis,
-        };
-        try {
-          const r = await fetch(`${config.cmsUrl}/wp-json/wa-cms/v1/intake`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-WA-CMS-TOKEN': config.cmsToken,
-            },
-            body: JSON.stringify(patch),
-            signal: AbortSignal.timeout(30000),
-          });
-          if (r.ok) {
-            prev.rawText = mergedText;
-            prev.analysis = reAnalysis;
-            updatedText = true;
-          }
-        } catch (err) {
-          addLog('warn', 'cms', `Late text update failed for #${prev.ref}: ${err.message}`);
-        }
-      }
-
-      addLog('success', 'batch', `Merged late follow-up into #${prev.ref} (${attachedVid} vid attached, textUpdated=${updatedText})`);
-      const parts = [];
-      if (attachedVid > 0) parts.push(`${attachedVid} video${attachedVid === 1 ? '' : 's'}`);
-      if (updatedText) parts.push('updated description/price');
-      if (skippedPublished) parts.push('note: product already published so new video could not be added');
-      if (parts.length > 0) {
-        void sendTelegramText(`📎 *Attached Follow-Up to Ref \`#${prev.ref}\`*\n${b.chatName}: ${parts.join(' + ')}`);
-      }
-
-      record.status = 'MERGED_TO_' + prev.ref;
-      record.title = prev.analysis?.title || 'Follow-up';
-      history.unshift(record);
-      if (history.length > MAX_HISTORY) history.pop();
-      if (batches.get(chatJid) === b) batches.delete(chatJid);
-      try {
-        fs.rmSync(b.dir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup errors
-      }
-      broadcast();
-      return record;
-    }
-
+    // Pre-run AI when we have text so title-based matching works even hours later or across groups
     const analysis = rawText.trim()
       ? await analyzeProduct({ rawText, mediaCount: b.media.length })
       : {
@@ -400,6 +399,114 @@ async function executeFlush(chatJid, b) {
         };
     record.title = analysis.title;
     record.mrp = analysis.mrp;
+
+    // Rule 2: Match by same/similar product title within 48h (even across groups),
+    // OR attach late 0-image follow-up to the last product in this group within 10 min.
+    const titleMatch = findMatchingProductByTitle(analysis.title);
+    const prev = lastSentByChat.get(chatJid);
+    const timeFollowUp =
+      imagesCount === 0 &&
+      prev &&
+      prev.imagesCount > 0 &&
+      Date.now() - prev.sentAt <= LATE_ATTACH_WINDOW_MS
+        ? prev
+        : null;
+    const targetProduct = titleMatch || timeFollowUp;
+
+    if (targetProduct && config.cmsUrl && config.cmsToken) {
+      let attachedImg = 0;
+      let attachedVid = 0;
+      let skippedPublished = false;
+      for (let i = 0; i < b.media.length; i++) {
+        try {
+          await uploadMediaItem(targetProduct.ref, b.media[i], (targetProduct.imagesCount || 0) + (targetProduct.videosCount || 0) + i, { allowUpdate: true });
+          if (b.media[i].type === 'video') attachedVid++;
+          else attachedImg++;
+        } catch (err) {
+          if (/409|published submissions cannot accept/i.test(err.message)) {
+            skippedPublished = true;
+          } else {
+            addLog('warn', 'cms', `Update media attach failed for #${targetProduct.ref}: ${err.message}`);
+          }
+        }
+      }
+      targetProduct.imagesCount = (targetProduct.imagesCount || 0) + attachedImg;
+      targetProduct.videosCount = (targetProduct.videosCount || 0) + attachedVid;
+      targetProduct.sentAt = Date.now();
+
+      let updatedInfo = false;
+      if (rawText.trim()) {
+        const mergedText = [targetProduct.rawText, rawText].filter(Boolean).join('\n\n');
+        const reAnalysis = await analyzeProduct({
+          rawText: mergedText,
+          mediaCount: (targetProduct.imagesCount || 0) + (targetProduct.videosCount || 0),
+        });
+        // Prefer the newly supplied price if the update explicitly contains one; otherwise keep the existing price.
+        const nextPrice = analysis.mrp || reAnalysis.mrp || targetProduct.analysis?.mrp || '';
+        const patch = {
+          ref: targetProduct.ref,
+          title: reAnalysis.title || targetProduct.title,
+          description: reAnalysis.description || targetProduct.analysis?.description || '',
+          short_description: reAnalysis.short_description || targetProduct.analysis?.short_description || '',
+          ai_tags: reAnalysis.tags?.length ? reAnalysis.tags : targetProduct.analysis?.tags || [],
+          category_id: Number(reAnalysis.category_id || targetProduct.analysis?.category_id || 0),
+          category_label: reAnalysis.category_label || reAnalysis.category || targetProduct.analysis?.category_label || '',
+          audience: reAnalysis.audience || targetProduct.analysis?.audience || 'unknown',
+          mrp: nextPrice,
+          base_price: nextPrice,
+          raw_text: mergedText,
+          analysis: reAnalysis,
+        };
+        try {
+          const r = await fetch(`${config.cmsUrl}/wp-json/wa-cms/v1/intake`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-WA-CMS-TOKEN': config.cmsToken,
+            },
+            body: JSON.stringify(patch),
+            signal: AbortSignal.timeout(30000),
+          });
+          if (r.ok) {
+            targetProduct.rawText = mergedText;
+            targetProduct.analysis = reAnalysis;
+            targetProduct.title = patch.title;
+            updatedInfo = true;
+          }
+        } catch (err) {
+          addLog('warn', 'cms', `Update text merge failed for #${targetProduct.ref}: ${err.message}`);
+        }
+      }
+
+      upsertProductIndex(targetProduct);
+      const matchReason = titleMatch ? 'title match' : 'follow-up';
+      addLog(
+        'success',
+        'batch',
+        `Updated existing #${targetProduct.ref} (${matchReason}: +${attachedImg} img, +${attachedVid} vid, infoUpdated=${updatedInfo})`
+      );
+      const parts = [];
+      if (attachedImg > 0) parts.push(`+${attachedImg} image${attachedImg === 1 ? '' : 's'}`);
+      if (attachedVid > 0) parts.push(`+${attachedVid} video${attachedVid === 1 ? '' : 's'}`);
+      if (updatedInfo) parts.push(analysis.mrp ? `updated info & price (₹${analysis.mrp})` : 'updated info/description');
+      if (skippedPublished) parts.push('note: upload updated Rest.php on sharpestbest.com to attach new media to already-published products');
+      if (parts.length > 0) {
+        void sendTelegramText(`🔄 *Updated Existing Product · Ref \`#${targetProduct.ref}\`*\n${b.chatName}: ${parts.join(' · ')}`);
+      }
+
+      record.status = 'MERGED_TO_' + targetProduct.ref;
+      record.title = targetProduct.title || analysis.title;
+      history.unshift(record);
+      if (history.length > MAX_HISTORY) history.pop();
+      if (batches.get(chatJid) === b) batches.delete(chatJid);
+      try {
+        fs.rmSync(b.dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
+      }
+      broadcast();
+      return record;
+    }
 
     let cmsResult = null;
     const retailerTag = String(config.vendorTags?.[b.chatJid] || '').trim();
@@ -433,15 +540,18 @@ async function executeFlush(chatJid, b) {
     }
 
     if (imagesCount > 0 && cmsResult?.ref) {
-      lastSentByChat.set(chatJid, {
+      const idxEntry = {
         ref: cmsResult.ref,
         chatName: b.chatName,
+        title: analysis.title,
         rawText,
         analysis,
         imagesCount,
         videosCount,
         sentAt: Date.now(),
-      });
+      };
+      lastSentByChat.set(chatJid, idxEntry);
+      upsertProductIndex(idxEntry);
     }
 
     // Fire Telegram alert asynchronously (rate-limited queue reads photo bytes immediately)

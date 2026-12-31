@@ -223,7 +223,7 @@ final class Rest
         if (!is_array($json) || $row === null) {
             return new WP_REST_Response(['ok' => false, 'error' => 'unknown ref'], 404);
         }
-        if (($row['status'] ?? '') === 'PUBLISHED') {
+        if (($row['status'] ?? '') === 'PUBLISHED' && empty($json['allow_update'])) {
             return new WP_REST_Response(['ok' => false, 'error' => 'published submissions cannot accept more media; start a new submission'], 409);
         }
 
@@ -295,7 +295,7 @@ final class Rest
         if (!is_array($json) || $row === null) {
             return new WP_REST_Response(['ok' => false, 'error' => 'unknown ref'], 404);
         }
-        if (($row['status'] ?? '') === 'PUBLISHED') {
+        if (($row['status'] ?? '') === 'PUBLISHED' && empty($json['allow_update'])) {
             return new WP_REST_Response(['ok' => false, 'error' => 'published submissions cannot accept more media; start a new submission'], 409);
         }
 
