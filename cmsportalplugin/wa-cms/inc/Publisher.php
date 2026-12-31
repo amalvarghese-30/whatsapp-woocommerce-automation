@@ -192,6 +192,7 @@ final class Publisher
             }
 
             self::storeAttachmentIds($ref, $included, (array) ($result['media_ids'] ?? []));
+            $finalImageCount = max(count($imageIds), count($images));
             Database::update($ref, [
                 'status' => 'PUBLISHED',
                 'error' => '',
@@ -203,8 +204,8 @@ final class Publisher
                 'published_at' => current_time('mysql'),
             ]);
             Database::log($ref, 'published', 'Product ID ' . ($productId ?: '?'));
-            self::notifyWhatsAppPublished($ref, $row, $productId, $permalink, count($imageIds), count($videos));
-            self::notifyTelegramPublished($ref, $row, $productId, $permalink, count($imageIds), count($videos));
+            self::notifyWhatsAppPublished($ref, $row, $productId, $permalink, $finalImageCount, count($videos));
+            self::notifyTelegramPublished($ref, $row, $productId, $permalink, $finalImageCount, count($videos));
 
             return [
                 'ok' => true,

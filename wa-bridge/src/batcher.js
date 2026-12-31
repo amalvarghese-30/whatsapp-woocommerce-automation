@@ -311,6 +311,7 @@ export function addMediaToBatch({ chatJid, chatName, senderName = '', type, mime
     mime,
     filePath,
     size: buffer.length,
+    hash: hash || '',
   });
   if (caption && String(caption).trim()) {
     b.texts.push(String(caption).trim());
@@ -430,13 +431,21 @@ async function executeFlush(chatJid, b) {
     const targetProduct = titleMatch || timeFollowUp;
 
     if (targetProduct && config.cmsUrl && config.cmsToken) {
+      const targetHashes = new Set(Array.isArray(targetProduct.seenHashes) ? targetProduct.seenHashes : []);
       let attachedImg = 0;
       let attachedVid = 0;
+      let skippedDup = 0;
       let skippedPublished = false;
       for (let i = 0; i < b.media.length; i++) {
+        const item = b.media[i];
+        if (item.hash && targetHashes.has(item.hash)) {
+          skippedDup++;
+          continue;
+        }
         try {
-          await uploadMediaItem(targetProduct.ref, b.media[i], (targetProduct.imagesCount || 0) + (targetProduct.videosCount || 0) + i, { allowUpdate: true });
-          if (b.media[i].type === 'video') attachedVid++;
+          await uploadMediaItem(targetProduct.ref, item, (targetProduct.imagesCount || 0) + (targetProduct.videosCount || 0) + i, { allowUpdate: true });
+          if (item.hash) targetHashes.add(item.hash);
+          if (item.type === 'video') attachedVid++;
           else attachedImg++;
         } catch (err) {
           if (/409|published submissions cannot accept/i.test(err.message)) {
@@ -446,9 +455,19 @@ async function executeFlush(chatJid, b) {
           }
         }
       }
+      targetProduct.seenHashes = Array.from(targetHashes).slice(-100);
       targetProduct.imagesCount = (targetProduct.imagesCount || 0) + attachedImg;
       targetProduct.videosCount = (targetProduct.videosCount || 0) + attachedVid;
       targetProduct.sentAt = Date.now();
+
+      const mergeVendorTag = String(
+        config.vendorTags?.[b.chatJid] ||
+          b.vendorTag ||
+          targetProduct.analysis?.retailer_tag ||
+          extractVendorTag(b.senderName) ||
+          extractVendorTag(rawText) ||
+          ''
+      ).trim();
 
       let updatedInfo = false;
       if (rawText.trim()) {
@@ -457,6 +476,17 @@ async function executeFlush(chatJid, b) {
           rawText: mergedText,
           mediaCount: (targetProduct.imagesCount || 0) + (targetProduct.videosCount || 0),
         });
+        const mergedTags = Array.isArray(reAnalysis.tags) && reAnalysis.tags.length
+          ? [...reAnalysis.tags]
+          : Array.isArray(targetProduct.analysis?.tags)
+            ? [...targetProduct.analysis.tags]
+            : [];
+        if (mergeVendorTag) {
+          const hasTag = mergedTags.some((t) => String(t).trim().toLowerCase() === mergeVendorTag.toLowerCase());
+          if (!hasTag) mergedTags.unshift(mergeVendorTag);
+          reAnalysis.retailer_tag = mergeVendorTag;
+        }
+        reAnalysis.tags = mergedTags;
         // Prefer the newly supplied price if the update explicitly contains one; otherwise keep the existing price.
         const nextPrice = analysis.mrp || reAnalysis.mrp || targetProduct.analysis?.mrp || '';
         const patch = {
@@ -464,7 +494,8 @@ async function executeFlush(chatJid, b) {
           title: reAnalysis.title || targetProduct.title,
           description: reAnalysis.description || targetProduct.analysis?.description || '',
           short_description: reAnalysis.short_description || targetProduct.analysis?.short_description || '',
-          ai_tags: reAnalysis.tags?.length ? reAnalysis.tags : targetProduct.analysis?.tags || [],
+          ai_tags: mergedTags,
+          ...(mergeVendorTag ? { retailer_tag: mergeVendorTag } : {}),
           category_id: Number(reAnalysis.category_id || targetProduct.analysis?.category_id || 0),
           category_label: reAnalysis.category_label || reAnalysis.category || targetProduct.analysis?.category_label || '',
           audience: reAnalysis.audience || targetProduct.analysis?.audience || 'unknown',
@@ -520,7 +551,7 @@ async function executeFlush(chatJid, b) {
       addLog(
         'success',
         'batch',
-        `Updated existing #${targetProduct.ref} (${matchReason}: +${attachedImg} img, +${attachedVid} vid, infoUpdated=${updatedInfo}, republish=${queuedRepublish})`
+        `Updated existing #${targetProduct.ref} (${matchReason}: +${attachedImg} img, +${attachedVid} vid, dup=${skippedDup}, infoUpdated=${updatedInfo}, republish=${queuedRepublish})`
       );
       const parts = [];
       if (attachedImg > 0) parts.push(`+${attachedImg} image${attachedImg === 1 ? '' : 's'}`);
@@ -529,15 +560,7 @@ async function executeFlush(chatJid, b) {
       if (queuedRepublish) parts.push('auto-republish queued');
       if (skippedPublished) parts.push('note: upload updated Rest.php on sharpestbest.com to attach new media to already-published products');
       if (parts.length > 0) {
-        const vTag = String(
-          config.vendorTags?.[b.chatJid] ||
-            b.vendorTag ||
-            targetProduct.analysis?.retailer_tag ||
-            extractVendorTag(b.senderName) ||
-            extractVendorTag(rawText) ||
-            ''
-        ).trim();
-        const tagLine = vTag ? `\n*Vendor Tag:* \`${vTag}\`` : '';
+        const tagLine = mergeVendorTag ? `\n*Vendor Tag:* \`${mergeVendorTag}\`` : '';
         void sendTelegramText(`🔄 *Updated Existing Product · Ref \`#${targetProduct.ref}\`*${tagLine}\n${b.chatName}: ${parts.join(' · ')}`);
       }
 
@@ -610,6 +633,7 @@ async function executeFlush(chatJid, b) {
         analysis,
         imagesCount,
         videosCount,
+        seenHashes: Array.from(b.seenHashes || []).slice(-100),
         sentAt: Date.now(),
       };
       lastSentByChat.set(chatJid, idxEntry);
