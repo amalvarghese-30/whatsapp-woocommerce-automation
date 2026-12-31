@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import { config } from './config.js';
 import { addLog } from './logger.js';
 
-const CHUNK_SIZE_BYTES = 1024 * 1024; // 1 MB binary (~1.33 MB base64)
+const BASE64_CHUNK_CHARS = 1200000; // 1.2M base64 chars (~900 KB binary, well under Rest.php's 2.5M char limit)
 const DIRECT_LIMIT_BYTES = 6 * 1024 * 1024; // 6 MB binary goes direct; larger uses /media-chunk
+const CATEGORY_CACHE_TTL_MS = 10 * 60 * 1000;
+
+let categoryCache = { fetchedAt: 0, cmsUrl: '', items: [] };
 
 function sha256(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
@@ -56,6 +59,86 @@ export function generateRef() {
   return crypto.randomBytes(4).toString('hex').toUpperCase();
 }
 
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&#8217;/g, "'")
+    .replace(/&#8216;/g, "'")
+    .replace(/&#8211;/g, '-')
+    .replace(/&#8212;/g, '-')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+export async function fetchCategories({ force = false } = {}) {
+  const cmsUrl = String(config.cmsUrl || '').replace(/\/+$/, '');
+  if (!cmsUrl) return [];
+
+  if (
+    !force &&
+    categoryCache.cmsUrl === cmsUrl &&
+    categoryCache.items.length > 0 &&
+    Date.now() - categoryCache.fetchedAt < CATEGORY_CACHE_TTL_MS
+  ) {
+    return categoryCache.items;
+  }
+
+  try {
+    const raw = [];
+    for (let page = 1; page <= 10; page++) {
+      const url = `${cmsUrl}/wp-json/wc/store/v1/products/categories?per_page=100&page=${page}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(25000) });
+      if (!res.ok) break;
+      const batch = await res.json();
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      raw.push(...batch);
+      if (batch.length < 100) break;
+    }
+
+    const byId = new Map();
+    for (const cat of raw) {
+      const id = Number(cat?.id || 0);
+      const name = decodeHtmlEntities(cat?.name || '');
+      const parent = Number(cat?.parent || 0);
+      if (id > 0 && name) {
+        byId.set(id, { id, name, parent });
+      }
+    }
+
+    const buildPath = (cat) => {
+      const parts = [cat.name];
+      const seen = new Set([cat.id]);
+      let parentId = cat.parent;
+      while (parentId > 0 && byId.has(parentId) && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parentCat = byId.get(parentId);
+        parts.unshift(parentCat.name);
+        parentId = parentCat.parent;
+      }
+      return parts.join(' > ');
+    };
+
+    const items = [];
+    for (const cat of byId.values()) {
+      const path = buildPath(cat);
+      if (/^uncategorized$/i.test(cat.name)) continue;
+      items.push({ id: cat.id, name: cat.name, parent: cat.parent, path });
+    }
+    items.sort((a, b) => a.path.localeCompare(b.path));
+
+    if (items.length > 0) {
+      categoryCache = { fetchedAt: Date.now(), cmsUrl, items };
+    }
+    return items;
+  } catch (err) {
+    addLog('warn', 'cms', `Failed to fetch store categories: ${err.message}`);
+    return categoryCache.cmsUrl === cmsUrl ? categoryCache.items : [];
+  }
+}
+
 export async function uploadMediaItem(ref, item, sortOrder) {
   const binary = fs.readFileSync(item.filePath);
   const base64 = binary.toString('base64');
@@ -74,16 +157,17 @@ export async function uploadMediaItem(ref, item, sortOrder) {
     });
   }
 
-  // Chunked upload for large videos/images
+  // Chunked upload for large videos/images: slice full base64 string directly so
+  // intermediate chunks never contain padding (`=`) and reassembled SHA-256 matches exactly.
   const uploadId = sha256(`${ref}:${item.name}:${checksum}`);
   const chunks = [];
-  for (let offset = 0; offset < binary.length; offset += CHUNK_SIZE_BYTES) {
-    chunks.push(binary.subarray(offset, offset + CHUNK_SIZE_BYTES));
+  for (let offset = 0; offset < base64.length; offset += BASE64_CHUNK_CHARS) {
+    chunks.push(base64.slice(offset, offset + BASE64_CHUNK_CHARS));
   }
 
   let lastResp = null;
   for (let i = 0; i < chunks.length; i++) {
-    const chunkBase64 = chunks[i].toString('base64');
+    const chunkBase64 = chunks[i];
     const isLast = i === chunks.length - 1;
     lastResp = await postJson(`/intake/${ref}/media-chunk`, {
       upload_id: uploadId,
@@ -136,7 +220,8 @@ export async function pushBatchToCms({ ref, sender, rawText, analysis, mediaItem
     description: analysis.description,
     short_description: analysis.short_description,
     ai_tags: analysis.tags || [],
-    category_label: analysis.category || '',
+    category_id: Number(analysis.category_id || 0),
+    category_label: analysis.category_label || analysis.category || '',
     audience: analysis.audience || 'unknown',
     mrp: analysis.mrp || '',
     base_price: analysis.base_price || analysis.mrp || '',
