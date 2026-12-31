@@ -265,9 +265,10 @@ export async function analyzeProduct({ rawText, mediaCount = 0 }) {
     }
 
     const matchedCat = resolveCategory(parsed, categories);
-    // Keep base supplier cost in `mrp` and leave `sale_price` empty so Woo's
+    // Prices are echoed only from the supplier text (matching Analyzer.php lines 500-506):
+    // never let AI invent a price if none was supplied, and leave sale_price empty so Woo's
     // MarginService applies MRP = base * 3 and Sale = base + margin consistently.
-    const price = String(parsed.mrp || parsed.sale_price || detectedPrice || '').replace(/[^\d.]/g, '');
+    const price = detectedPrice ? String(detectedPrice).replace(/[^\d.]/g, '') : '';
     const formattedDesc = String(parsed.description || '').trim() || exactText;
     const shortDesc = String(parsed.short_description || '').trim() || formattedDesc.slice(0, 160);
 
