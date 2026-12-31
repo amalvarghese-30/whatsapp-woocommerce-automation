@@ -274,14 +274,14 @@ final class ListTable extends WP_List_Table
         $links = ['<a href="' . esc_url(admin_url('admin.php?page=wa-cms&wa_edit=' . rawurlencode($ref))) . '">Edit</a>'];
         $links[] = '<a href="' . esc_url(admin_url('admin.php?page=wa-cms-audit&ref=' . rawurlencode($ref))) . '">Log</a>';
 
-        if (in_array($status, ['NEW', 'FAILED'], true)) {
+        if (in_array($status, ['NEW', 'FAILED', 'PROCESSING'], true)) {
             $links[] = self::actionButton($ref, 'publish', 'Publish');
         } elseif ($status === 'PUBLISHED') {
             $links[] = self::actionButton($ref, 'republish', 'Republish');
         }
         $links[] = self::actionButton($ref, 'regen_title', 'Regen title');
         $links[] = self::actionButton($ref, 'regen_description', 'Regen description');
-        if (in_array($status, ['NEW', 'FAILED'], true)) {
+        if (in_array($status, ['NEW', 'FAILED', 'PROCESSING'], true)) {
             $links[] = self::actionButton($ref, 'cancel', 'Cancel');
         }
         $links[] = self::actionButton($ref, 'delete', 'Delete', true);

@@ -595,13 +595,9 @@ async function executeFlush(chatJid, b) {
       }
       analysis.retailer_tag = retailerTag;
     }
-    const titleLower = String(analysis.title || '').trim().toLowerCase();
-    const isBlankProduct =
-      imagesCount > 0 &&
-      (titleLower === '' || titleLower === 'unknown product' || titleLower === 'new product') &&
-      !analysis.mrp &&
-      rawText.trim().length < 25;
-    const holdForReview = imagesCount === 0 || isBlankProduct;
+    // Only hold 0-image batches (WooCommerce requires at least one photo).
+    // Products with images but no description/price/title still auto-publish so they can be edited live on the site.
+    const holdForReview = imagesCount === 0;
 
     if (config.cmsUrl && config.cmsToken) {
       const shouldFinalize = !holdForReview && config.autoPublishFinalize && !config.requireTelegramApproval;
@@ -616,8 +612,7 @@ async function executeFlush(chatJid, b) {
       });
       record.status = cmsResult.finalize?.status || (holdForReview ? 'NEEDS_REVIEW' : config.requireTelegramApproval ? 'AWAITING_TELEGRAM' : 'CMS_NEW');
       if (holdForReview) {
-        const reason = imagesCount === 0 ? 'no image attached (text/video-only)' : 'missing title/price/description';
-        addLog('warn', 'batch', `Held #${b.ref} in WA CMS (not auto-published): ${reason}`);
+        addLog('warn', 'batch', `Held #${b.ref} in WA CMS (not auto-published): no image attached (text/video-only)`);
       }
     } else {
       record.status = 'STAGED_ONLY';
