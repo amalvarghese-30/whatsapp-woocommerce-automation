@@ -289,17 +289,31 @@ async function executeFlush(chatJid, b) {
     record.mrp = analysis.mrp;
 
     let cmsResult = null;
+    const retailerTag = String(config.vendorTags?.[b.chatJid] || '').trim();
+    const titleLower = String(analysis.title || '').trim().toLowerCase();
+    const isBlankProduct =
+      imagesCount > 0 &&
+      (titleLower === '' || titleLower === 'unknown product' || titleLower === 'new product') &&
+      !analysis.mrp &&
+      rawText.trim().length < 25;
+    const holdForReview = imagesCount === 0 || isBlankProduct;
+
     if (config.cmsUrl && config.cmsToken) {
-      const shouldFinalize = config.autoPublishFinalize && !config.requireTelegramApproval;
+      const shouldFinalize = !holdForReview && config.autoPublishFinalize && !config.requireTelegramApproval;
       cmsResult = await pushBatchToCms({
         ref: b.ref,
         sender: b.chatJid.split('@')[0],
         rawText,
         analysis,
         mediaItems: b.media,
+        retailerTag,
         finalize: shouldFinalize,
       });
-      record.status = cmsResult.finalize?.status || (config.requireTelegramApproval ? 'AWAITING_TELEGRAM' : 'CMS_NEW');
+      record.status = cmsResult.finalize?.status || (holdForReview ? 'NEEDS_REVIEW' : config.requireTelegramApproval ? 'AWAITING_TELEGRAM' : 'CMS_NEW');
+      if (holdForReview) {
+        const reason = imagesCount === 0 ? 'no image attached (text/video-only)' : 'missing title/price/description';
+        addLog('warn', 'batch', `Held #${b.ref} in WA CMS (not auto-published): ${reason}`);
+      }
     } else {
       record.status = 'STAGED_ONLY';
       addLog('warn', 'cms', `Ref #${b.ref} analyzed, but CMS_TOKEN is empty — skipped CMS upload`);
@@ -313,7 +327,7 @@ async function executeFlush(chatJid, b) {
       imagesCount,
       videosCount,
       cmsResult,
-      requireApproval: config.requireTelegramApproval,
+      requireApproval: config.requireTelegramApproval || holdForReview,
       thumbPath: firstImage?.filePath || null,
     });
 

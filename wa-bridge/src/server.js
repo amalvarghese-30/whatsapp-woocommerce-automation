@@ -85,7 +85,9 @@ app.post('/api/config', (req, res) => {
 
 app.post('/api/allowlist/toggle', (req, res) => {
   const jid = String(req.body?.jid || '').trim();
-  if (!jid) return res.status(400).json({ ok: false, error: 'jid required' });
+  if (!jid || !jid.includes('@')) {
+    return res.status(400).json({ ok: false, error: 'Valid WhatsApp JID required (e.g. 1203...@g.us). Use Vendor Tag for vendor names.' });
+  }
   const set = new Set(config.allowlist);
   let allowed;
   if (set.has(jid)) {
@@ -99,6 +101,22 @@ app.post('/api/allowlist/toggle', (req, res) => {
   addLog(allowed ? 'success' : 'warn', 'wa', `${allowed ? 'Added' : 'Removed'} ${jid} ${allowed ? 'to' : 'from'} allowlist`);
   bus.emit('chats', getChats());
   res.json({ ok: true, allowed, config: updated, chats: getChats() });
+});
+
+app.post('/api/allowlist/vendor-tag', (req, res) => {
+  const jid = String(req.body?.jid || '').trim();
+  const tag = String(req.body?.tag || '').trim().slice(0, 64);
+  if (!jid) return res.status(400).json({ ok: false, error: 'jid required' });
+  const next = { ...(config.vendorTags || {}) };
+  if (tag) {
+    next[jid] = tag;
+  } else {
+    delete next[jid];
+  }
+  const updated = saveConfig({ vendorTags: next });
+  addLog('info', 'sys', tag ? `Set vendor tag "${tag}" for ${jid}` : `Cleared vendor tag for ${jid}`);
+  bus.emit('chats', getChats());
+  res.json({ ok: true, vendorTag: tag, config: updated });
 });
 
 app.post('/api/batches/flush', async (req, res) => {

@@ -136,8 +136,8 @@ function stripPriceLines(text) {
       .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '')
       .trim();
     if (plain === '') return true;
-    // Standalone currency/amount line: "250₹", "₹1,350/-", "Rs. 599", "1350 /-"
-    if (/^(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:₹|rs\.?|inr|\/\-|\/)?$/i.test(plain) && /(?:₹|rs\.?|inr|\/\-)/i.test(plain)) {
+    // Standalone currency/amount line (with optional unit suffix like "pair", "each", "pc", "only")
+    if (/^(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d{1,2})?\s*(?:₹|rs\.?|inr|\/\-|\/)?(?:\s*(?:only|pair|each|pc|pcs|piece|set|per\s+(?:pc|piece|pair|set)))?$/i.test(plain) && /(?:₹|rs\.?|inr|\/\-)/i.test(plain)) {
       return false;
     }
     // Labeled price line: "Price : 1350 /-", "MRP 1499", "Rate - 599", "Cost price: 250", "Wholesale: 300"

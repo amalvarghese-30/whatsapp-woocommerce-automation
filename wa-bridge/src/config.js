@@ -40,6 +40,7 @@ const defaults = {
   telegramBotToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
   telegramChatId: (process.env.TELEGRAM_CHAT_ID || '').trim(),
   allowlist: splitList(process.env.ALLOWLIST_JIDS),
+  vendorTags: {},
   watchAllGroups: false,
   captureSelfInAllowlist: true,
 };
@@ -60,6 +61,7 @@ export const config = {
   host: defaults.host,
   adminToken: defaults.adminToken,
   allowlist: Array.isArray(saved.allowlist) ? saved.allowlist : defaults.allowlist,
+  vendorTags: saved.vendorTags && typeof saved.vendorTags === 'object' && !Array.isArray(saved.vendorTags) ? saved.vendorTags : {},
 };
 
 export function saveConfig(patch = {}) {
@@ -77,6 +79,7 @@ export function saveConfig(patch = {}) {
     'telegramBotToken',
     'telegramChatId',
     'allowlist',
+    'vendorTags',
     'watchAllGroups',
     'captureSelfInAllowlist',
   ];
@@ -90,6 +93,16 @@ export function saveConfig(patch = {}) {
         config[key] = Math.max(1, Math.min(10, Number(patch[key]) || 3));
       } else if (key === 'allowlist') {
         config[key] = Array.from(new Set((Array.isArray(patch[key]) ? patch[key] : []).map((s) => String(s).trim()).filter(Boolean)));
+      } else if (key === 'vendorTags') {
+        const next = {};
+        if (patch[key] && typeof patch[key] === 'object' && !Array.isArray(patch[key])) {
+          for (const [jid, tag] of Object.entries(patch[key])) {
+            const cleanJid = String(jid || '').trim();
+            const cleanTag = String(tag || '').trim().slice(0, 64);
+            if (cleanJid && cleanTag) next[cleanJid] = cleanTag;
+          }
+        }
+        config[key] = next;
       } else if (key === 'cmsUrl') {
         config[key] = String(patch[key] || '').trim().replace(/\/+$/, '');
       } else if (typeof defaults[key] === 'boolean') {
@@ -125,6 +138,7 @@ export function publicConfig() {
     telegramConfigured: Boolean(config.telegramBotToken && config.telegramChatId),
     telegramChatId: config.telegramChatId,
     allowlist: config.allowlist,
+    vendorTags: config.vendorTags || {},
     watchAllGroups: config.watchAllGroups,
     captureSelfInAllowlist: config.captureSelfInAllowlist,
   };

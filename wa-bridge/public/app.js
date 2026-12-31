@@ -94,13 +94,15 @@ function renderChats() {
     return;
   }
 
+  const vendorTags = state.config?.vendorTags || {};
   list.innerHTML = items
     .map(
       (c) => `
       <div class="chat-row">
-        <div>
+        <div style="flex:1;min-width:0;">
           <div class="chat-name">${c.isGroup ? '👥 ' : '👤 '}${escapeHtml(c.name)}</div>
           <div class="chat-jid">${escapeHtml(c.jid)}</div>
+          ${c.allowed ? `<input class="input vendor-tag-input" type="text" data-jid="${escapeHtml(c.jid)}" value="${escapeHtml(vendorTags[c.jid] || '')}" placeholder="Vendor ID / SKU tag (optional)" style="margin-top:6px;padding:4px 8px;font-size:12px;max-width:220px;" />` : ''}
         </div>
         <input class="switch chat-toggle" type="checkbox" data-jid="${escapeHtml(c.jid)}" ${c.allowed ? 'checked' : ''} aria-label="Allow ${escapeHtml(c.name)}" />
       </div>`
@@ -115,6 +117,25 @@ function renderChats() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jid }),
       });
+    });
+  });
+
+  list.querySelectorAll('.vendor-tag-input').forEach((input) => {
+    const saveTag = async () => {
+      const jid = input.dataset.jid;
+      const tag = input.value.trim();
+      await fetch('api/allowlist/vendor-tag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jid, tag }),
+      });
+    };
+    input.addEventListener('blur', saveTag);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        input.blur();
+      }
     });
   });
 }

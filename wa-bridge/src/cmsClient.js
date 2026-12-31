@@ -205,7 +205,7 @@ async function runPool(items, concurrency, worker) {
   return results;
 }
 
-export async function pushBatchToCms({ ref, sender, rawText, analysis, mediaItems, finalize = true }) {
+export async function pushBatchToCms({ ref, sender, rawText, analysis, mediaItems, retailerTag = '', finalize = true }) {
   if (!config.cmsUrl || !config.cmsToken) {
     throw new Error('CMS_URL or CMS_TOKEN is not configured');
   }
@@ -220,6 +220,7 @@ export async function pushBatchToCms({ ref, sender, rawText, analysis, mediaItem
     description: analysis.description,
     short_description: analysis.short_description,
     ai_tags: analysis.tags || [],
+    retailer_tag: String(retailerTag || '').trim(),
     category_id: Number(analysis.category_id || 0),
     category_label: analysis.category_label || analysis.category || '',
     audience: analysis.audience || 'unknown',
