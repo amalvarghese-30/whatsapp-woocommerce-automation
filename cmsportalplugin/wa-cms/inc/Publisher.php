@@ -133,6 +133,7 @@ final class Publisher
         }
 
         $imageIds = [];
+        $newImages = [];
         foreach ($included as $item) {
             if ((string) ($item['type'] ?? '') !== 'image' || str_starts_with((string) ($item['name'] ?? ''), 'thumb-')) {
                 continue;
@@ -140,12 +141,18 @@ final class Publisher
             $attachmentId = (int) ($item['attachment_id'] ?? 0);
             if ($attachmentId > 0) {
                 $imageIds[] = $attachmentId;
+            } else {
+                $newImages[] = [
+                    'name' => (string) ($item['name'] ?? 'image'),
+                    'mime' => (string) ($item['mime'] ?? 'image/jpeg'),
+                    'base64' => MediaStorage::readBase64($item),
+                ];
             }
         }
         $updatePayload = $payload;
         $updatePayload['image_ids'] = $imageIds;
-        // Only fall back to uploading raw image bytes when no attachment IDs exist yet.
-        $updatePayload['images'] = $imageIds === [] ? $images : [];
+        // Upload any newly added images that do not have a Woo attachment ID yet.
+        $updatePayload['images'] = $newImages;
 
         try {
             $service = new ProductService(
@@ -251,14 +258,26 @@ final class Publisher
 
     private static function storeAttachmentIds(string $ref, array $included, array $ids): void
     {
-        $index = 0;
+        if ($ids === []) {
+            return;
+        }
+        $existing = [];
+        $missing = [];
         foreach ($included as $item) {
             if ((string) ($item['type'] ?? '') !== 'image' || str_starts_with((string) ($item['name'] ?? ''), 'thumb-')) {
                 continue;
             }
+            if ((int) ($item['attachment_id'] ?? 0) > 0) {
+                $existing[] = $item;
+            } else {
+                $missing[] = $item;
+            }
+        }
+        // Order matches ProductService::updateProduct(): existing image_ids first, then newly uploaded images.
+        $ordered = array_merge($existing, $missing);
+        foreach ($ordered as $index => $item) {
             $id = (int) ($ids[$index] ?? 0);
-            $index++;
-            if ($id > 0) {
+            if ($id > 0 && (int) ($item['attachment_id'] ?? 0) !== $id) {
                 Database::updateMedia($ref, (int) ($item['id'] ?? 0), ['attachment_id' => $id]);
             }
         }

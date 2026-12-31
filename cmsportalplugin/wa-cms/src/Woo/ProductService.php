@@ -226,33 +226,33 @@ class ProductService
         if ($mode === 'description') {
             $payload = $this->applyVideoEmbeds($payload, $videoMedia);
         }
-        // Do not touch images on a status update unless explicitly supplied.
+        // Merge existing image IDs with any newly attached images (no duplicates, keeps existing order).
+        $mediaIds = [];
+        $failures = 0;
         if (!empty($data['image_ids'])) {
             $mediaIds = array_values(array_unique(array_filter(
                 array_map('intval', (array) $data['image_ids']),
                 static fn (int $mediaId): bool => $mediaId > 0
             )));
-            if ($mediaIds !== []) {
-                $payload['images'] = array_map(static fn (int $mediaId): array => ['id' => $mediaId], $mediaIds);
-            }
         }
-        if (!empty($data['images']) && empty($payload['images'])) {
-            $mediaIds = [];
-            $failures = 0;
+        if (!empty($data['images'])) {
             foreach ((array) $data['images'] as $image) {
                 try {
-                    $mediaIds[] = $this->uploadMedia(
+                    $uploadedId = (int) $this->uploadMedia(
                         (string) ($image['name'] ?? 'product.jpg'),
                         (string) ($image['mime'] ?? 'image/jpeg'),
                         (string) ($image['base64'] ?? '')
                     )['id'];
+                    if ($uploadedId > 0 && !in_array($uploadedId, $mediaIds, true)) {
+                        $mediaIds[] = $uploadedId;
+                    }
                 } catch (\Throwable $e) {
                     $failures++;
                 }
             }
-            if ($mediaIds !== []) {
-                $payload['images'] = array_map(static fn (int $mediaId) => ['id' => $mediaId], $mediaIds);
-            }
+        }
+        if ($mediaIds !== []) {
+            $payload['images'] = array_map(static fn (int $mediaId): array => ['id' => $mediaId], $mediaIds);
         }
 
         // Always send the product SKU so clearing it in the bot also clears
@@ -308,8 +308,8 @@ class ProductService
             'status' => (string) ($product['status'] ?? $target),
             'permalink' => $this->permalinkFor($product, $target),
             'edit_link' => $this->editLink((int) $product['id']),
-            'media_ids' => [],
-            'upload_failures' => 0,
+            'media_ids' => $mediaIds,
+            'upload_failures' => $failures,
             'reconciled' => false,
             'video_media' => $videoMedia,
             'video_failures' => $videoFailures,
