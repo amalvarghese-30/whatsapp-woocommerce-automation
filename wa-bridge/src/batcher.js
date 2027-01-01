@@ -13,12 +13,30 @@ const TITLE_MATCH_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
 const GREETING_POST_RE = /\b(happy new year|happy diwali|happy holi|merry christmas|eid mubarak|ramadan mubarak|jumma mubarak|happy independence day|happy republic day|good morning|good night|good evening|good afternoon|festival greetings|wishing you)\b/i;
-const VENDOR_TAG_RE = /\b([A-Z]{2,5}-\d{2,5})\b/i;
+const VENDOR_TAG_RE = /\b([A-Z]{2,5}-\d{2,5})\b/gi;
+const NON_VENDOR_PREFIXES = new Set([
+  'MRP', 'RS', 'INR', 'USD', 'EUR', 'GBP', 'OFF', 'DIS', 'DISC', 'SIZE', 'SZ',
+  'QTY', 'SET', 'BOX', 'COD', 'PC', 'PCS', 'PAIR', 'PACK', 'NO', 'SR', 'DAY',
+  'DAYS', 'HR', 'HRS', 'MIN', 'SEC', 'MM', 'CM', 'KG', 'GM', 'ML', 'GB', 'TB',
+  'MB', 'MAH', 'LED', 'USB', 'SKU', 'REF', 'ORD', 'ORDER', 'PIN', 'TEL', 'PH',
+  'MOB', 'WH', 'WA', 'SHIP', 'RATE', 'COST', 'AMT', 'SALE', 'FLAT', 'SAVE',
+  'BUY', 'GET', 'NEW', 'OLD', 'MAX', 'AVG', 'WT', 'LOT', 'AGE', 'PRO', 'AIR',
+  'GEN', 'VER', 'MOD', 'CAT', 'TAG', 'ID',
+]);
 const TITLE_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'new', 'watch', 'set', 'pack', 'only', 'available', 'stock', 'live', 'video', 'same', 'best', 'quality', 'premium']);
 
 function extractVendorTag(value) {
-  const m = String(value || '').match(VENDOR_TAG_RE);
-  return m ? m[1].toUpperCase() : '';
+  const str = String(value || '');
+  VENDOR_TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = VENDOR_TAG_RE.exec(str)) !== null) {
+    const code = m[1].toUpperCase();
+    const prefix = code.split('-')[0];
+    if (!NON_VENDOR_PREFIXES.has(prefix)) {
+      return code;
+    }
+  }
+  return '';
 }
 const history = []; // recent completed submissions
 

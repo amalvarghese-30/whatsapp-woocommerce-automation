@@ -40,7 +40,23 @@ final class MarginService
             $conflicts[] = 'tag vs category: ' . self::labels(array_merge($tagHits, $categoryHits));
         }
 
-        $winner = $tagHits[0] ?? $categoryHits[0] ?? null;
+        // Priority: manual override -> explicit category rule -> official sheet category ID margin
+        //           -> tag rule -> global default -> legacy text lookup.
+        $winner = $categoryHits[0] ?? null;
+        if ($winner !== null) {
+            if ($conflicts !== [] && $ref !== '') {
+                Database::log($ref, 'margin_conflict', implode(' | ', $conflicts), 'system');
+            }
+
+            return self::result((int) $winner['margin'], (string) $winner['source'], (string) $winner['label'], $price, $conflicts);
+        }
+
+        $sheetMargin = MarginCalculator::forCategoryId($categoryId);
+        if ($sheetMargin !== null && $sheetMargin > 0) {
+            return self::result($sheetMargin, self::CATEGORY, 'Category ID ' . $categoryId, $price, $conflicts);
+        }
+
+        $winner = $tagHits[0] ?? null;
         if ($winner !== null) {
             if ($conflicts !== [] && $ref !== '') {
                 Database::log($ref, 'margin_conflict', implode(' | ', $conflicts), 'system');

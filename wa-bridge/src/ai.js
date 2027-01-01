@@ -12,7 +12,7 @@ RULES:
 4. The "title" field must be short, specific and human: no keyword stuffing, no ALL CAPS, no emojis.
 5. The "description" field must follow this EXACT format for every single product. First line is the title, below it is the description content. Use this layout:
 
-# <PRODUCT TITLE IN ALL CAPS> <relevant emoji>
+<PRODUCT TITLE IN ALL CAPS> <relevant emoji>
 
 <One attractive, premium, catchy and customer-friendly intro paragraph using only stated facts.>
 
@@ -31,7 +31,7 @@ RULES:
 ❤️ <FEATURE HEADING IN ALL CAPS>  
 <One short appealing paragraph about versatility/season/occasion as applicable.>
 
-### PRODUCT DETAILS
+PRODUCT DETAILS
 
 - Category: ...
 - Product: ...
@@ -43,7 +43,7 @@ RULES:
 
 <One catchy premium closing line ending with one attractive emoji>
 
-Format rules: keep the first line as the markdown H1 title (\`# ...\`). Put the intro paragraph directly below it. Do NOT write section labels like "INTRODUCTION", "KEY FEATURES", "PRICE AND MRP", or "CLOSING LINE". Do NOT write plain "PRODUCT DETAILS" - use \`### PRODUCT DETAILS\` exactly. Include 3-5 feature blocks only when supported by supplied facts; each feature block has an emoji + ALL CAPS heading on one line and a short paragraph on the next line, separated by two spaces before the line break in the heading line. Include only supplied details in PRODUCT DETAILS; never invent specs. Do NOT include any price, MRP, sale price, discount, or price/MRP section in the description. Keep supplied terms such as Inspired, UA, Premium Quality and 7AA. Never describe inspired/replica-style products as authentic originals. Correct spelling/grammar. No code fences, no bold markdown asterisks, no AI/meta commentary, no fake urgency. If links are supplied, add them at the bottom under "### PRODUCT LINKS".
+Format rules: NEVER use markdown heading hashes (\`#\`, \`##\`, \`###\`) anywhere in the description. Put the intro paragraph directly below the title line. Do NOT write section labels like "INTRODUCTION", "KEY FEATURES", "PRICE AND MRP", "PRODUCT LINKS", or "CLOSING LINE". Write plain "PRODUCT DETAILS" (without \`###\`). Include 3-5 feature blocks only when supported by supplied facts; each feature block has an emoji + ALL CAPS heading on one line and a short paragraph on the next line, separated by two spaces before the line break in the heading line. Include only supplied details in PRODUCT DETAILS; never invent specs. Do NOT include any price, MRP, sale price, discount, or price/MRP section in the description. Do NOT include ANY links, URLs, websites, WhatsApp group links, phone numbers, supplier/vendor names, or vendor contact details anywhere in the description or short_description. Keep supplied terms such as Inspired, UA, Premium Quality and 7AA. Never describe inspired/replica-style products as authentic originals. Correct spelling/grammar. No code fences, no bold markdown asterisks, no AI/meta commentary, no fake urgency.
 6. "short_description" is one factual sentence (max ~160 characters) suitable for a product summary.
 7. Prices: NEVER invent a price. Echo the user's MRP and sale price only if the user supplied them; otherwise use empty strings. Do not put currency symbols in the numeric value. Sale price must be lower than MRP, otherwise leave it empty.
 8. Audience: infer only from explicit evidence — the user's words ("men's", "ladies", "unisex"), or a gendered category name. A watch, bag or household item is not automatically gendered. Use "men", "women", "unisex", "other" (clearly not gendered) or "unknown" (not enough evidence). Never force a gender.
@@ -156,6 +156,52 @@ function stripPriceLines(text) {
     .trim();
 }
 
+/**
+ * Strip markdown heading hashes (`# `, `### `), PRODUCT LINKS sections, and any
+ * supplier/external URLs so the live WooCommerce description stays clean.
+ */
+function cleanDescription(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const out = [];
+  let inLinksSection = false;
+  for (const rawLine of lines) {
+    // Strip leading markdown heading markers (#, ##, ###, etc.)
+    let line = rawLine.replace(/^\s*#{1,6}\s+/, '');
+    const plain = line.replace(/[*_~`]/g, '').trim();
+
+    // Drop PRODUCT LINKS / LINKS / ORDER HERE sections completely
+    if (/^(?:product\s+links?|useful\s+links?|links?|website|catalog(?:ue)?\s+link|order\s+link|join\s+(?:our\s+)?group|group\s+link)\s*:?$/i.test(plain)) {
+      inLinksSection = true;
+      continue;
+    }
+    if (inLinksSection) {
+      if (plain === '' || /https?:\/\/|www\.|cartpe\.(?:in|shop)|chat\.whatsapp\.com|wa\.me|bit\.ly|t\.me/i.test(plain)) {
+        continue;
+      }
+      inLinksSection = false;
+    }
+
+    // Drop standalone lines that are just URLs or vendor link promos
+    if (/^\s*(?:https?:\/\/|www\.)\S+\s*$/i.test(line)) {
+      continue;
+    }
+    if (/(?:cartpe\.(?:in|shop)|chat\.whatsapp\.com|wa\.me\/|bit\.ly\/|tinyurl\.com|t\.me\/)/i.test(line)) {
+      continue;
+    }
+    // Strip any inline http(s)/www URLs left inside a sentence
+    line = line.replace(/\bhttps?:\/\/\S+/gi, '').replace(/\bwww\.\S+/gi, '').replace(/[ \t]{2,}/g, ' ').trimEnd();
+
+    // Also drop bare trailing "PRODUCT LINKS" header remnants
+    if (/^product\s+links?$/i.test(line.trim())) continue;
+
+    out.push(line);
+  }
+  return out
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function fallbackTitle(text) {
   const lines = String(text || '')
     .replace(/[*_~`]/g, '')
@@ -187,7 +233,7 @@ function extractJson(text) {
 
 export async function analyzeProduct({ rawText, mediaCount = 0 }) {
   const detectedPrice = extractPrice(rawText);
-  const exactText = stripPriceLines(rawText);
+  const exactText = cleanDescription(stripPriceLines(rawText));
   const fallback = {
     title: fallbackTitle(rawText),
     short_description: exactText,
@@ -269,8 +315,8 @@ export async function analyzeProduct({ rawText, mediaCount = 0 }) {
     // never let AI invent a price if none was supplied, and leave sale_price empty so Woo's
     // MarginService applies MRP = base * 3 and Sale = base + margin consistently.
     const price = detectedPrice ? String(detectedPrice).replace(/[^\d.]/g, '') : '';
-    const formattedDesc = String(parsed.description || '').trim() || exactText;
-    const shortDesc = String(parsed.short_description || '').trim() || formattedDesc.slice(0, 160);
+    const formattedDesc = cleanDescription(String(parsed.description || '').trim() || exactText);
+    const shortDesc = cleanDescription(String(parsed.short_description || '').trim() || formattedDesc.slice(0, 160));
 
     const out = {
       title: String(parsed.title || fallback.title).trim().slice(0, 120),
