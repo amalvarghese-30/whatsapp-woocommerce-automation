@@ -754,12 +754,26 @@ final class Admin
             }
             $id = (int) $item['id'];
             $mime = (string) ($item['mime'] ?? '');
-            $payload = preg_replace('/\s+/', '', (string) ($item['payload'] ?? '')) ?? '';
+            $attachmentId = (int) ($item['attachment_id'] ?? 0);
+            $rawPayload = (string) ($item['payload'] ?? '');
+            if (($rawPayload === '' || str_starts_with($rawPayload, 'file:')) && !str_starts_with($mime, 'video/') && class_exists(MediaStorage::class)) {
+                $rawPayload = MediaStorage::readBase64($item);
+            }
+            $payload = preg_replace('/\s+/', '', $rawPayload) ?? '';
             echo '<div class="wa-cms-media-row" data-wa-media-row>';
-            if (str_starts_with($mime, 'image/') && $payload !== '') {
+            $thumbUrl = '';
+            if ($attachmentId > 0 && function_exists('wp_get_attachment_image_url')) {
+                $candidate = wp_get_attachment_image_url($attachmentId, 'thumbnail');
+                if (is_string($candidate) && $candidate !== '') {
+                    $thumbUrl = $candidate;
+                }
+            }
+            if ($thumbUrl !== '') {
+                echo '<img src="' . esc_url($thumbUrl) . '" alt="" loading="lazy" />';
+            } elseif (str_starts_with($mime, 'image/') && $payload !== '' && strlen($payload) <= 2500000) {
                 echo '<img src="' . esc_attr('data:' . $mime . ';base64,' . $payload) . '" alt="" loading="lazy" />';
-            } elseif (str_starts_with($mime, 'video/') && $payload !== '') {
-                echo '<video src="' . esc_attr('data:' . $mime . ';base64,' . $payload) . '" muted preload="metadata"></video>';
+            } elseif (str_starts_with($mime, 'video/')) {
+                echo '<span class="wa-cms-chip" title="' . esc_attr((string) ($item['name'] ?? 'video')) . '">🎥</span>';
             } else {
                 echo '<span class="wa-cms-muted">—</span>';
             }
