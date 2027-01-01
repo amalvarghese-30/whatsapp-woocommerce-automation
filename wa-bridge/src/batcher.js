@@ -248,12 +248,16 @@ function ensureBatch(chatJid, chatName) {
 
 function scheduleFlush(b) {
   if (b.timer) clearTimeout(b.timer);
-  b.flushAt = Date.now() + config.batchWindowSeconds * 1000;
+  const hasImages = b.media.some((m) => m.type === 'image');
+  const hasRealText = b.texts.some((t) => String(t || '').trim().length >= 20 || PRICE_HINT_RE.test(String(t || '')));
+  // Give photo-only albums extra time (min 90s) for the supplier's caption/price to arrive before flushing.
+  const delaySec = hasImages && !hasRealText ? Math.max(config.batchWindowSeconds, 90) : config.batchWindowSeconds;
+  b.flushAt = Date.now() + delaySec * 1000;
   b.timer = setTimeout(() => {
     flushBatch(b.chatJid).catch((err) => {
       addLog('error', 'batch', `Auto-flush failed for #${b.ref}: ${err.message}`);
     });
-  }, config.batchWindowSeconds * 1000);
+  }, delaySec * 1000);
 }
 
 export function addTextToBatch({ chatJid, chatName, senderName = '', text }) {
@@ -435,14 +439,18 @@ async function executeFlush(chatJid, b) {
     record.mrp = analysis.mrp;
 
     // Rule 2: Match by same/similar product title within 48h (even across groups),
-    // OR attach late 0-image follow-up to the last product in this group within 10 min.
+    // OR attach late 0-image follow-up to the last product in this group within 10 min,
+    // OR attach a delayed caption/price/collage batch back onto a recent untitled "New Product" in this group within 10 min.
     const titleMatch = findMatchingProductByTitle(analysis.title);
     const prev = lastSentByChat.get(chatJid);
+    const prevTitleNorm = normalizeTitle(prev?.title || '');
+    const prevIsUntitled = !prevTitleNorm || prevTitleNorm === 'new product' || prevTitleNorm === 'unknown product';
+    const currHasDetails = Boolean(analysis.mrp || (rawText.trim().length >= 40 && normalizeTitle(analysis.title) !== 'new product'));
     const timeFollowUp =
-      imagesCount === 0 &&
       prev &&
       prev.imagesCount > 0 &&
-      Date.now() - prev.sentAt <= LATE_ATTACH_WINDOW_MS
+      Date.now() - prev.sentAt <= LATE_ATTACH_WINDOW_MS &&
+      (imagesCount === 0 || (prevIsUntitled && currHasDetails && imagesCount <= 2))
         ? prev
         : null;
     const targetProduct = titleMatch || timeFollowUp;
