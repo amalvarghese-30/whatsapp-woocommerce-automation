@@ -13,23 +13,31 @@ const TITLE_MATCH_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
 const GREETING_POST_RE = /\b(happy new year|happy diwali|happy holi|merry christmas|eid mubarak|ramadan mubarak|jumma mubarak|happy independence day|happy republic day|good morning|good night|good evening|good afternoon|festival greetings|wishing you)\b/i;
-const VENDOR_TAG_RE = /\b([A-Z]{2,5}-\d{2,5})\b/gi;
+const VENDOR_TAG_SENDER_RE = /\b([A-Z]{2,4}-\d{2,5})\b/gi;
+const VENDOR_TAG_TEXT_RE = /\b([A-Z]{2,3}-\d{2,5})\b/gi;
 const NON_VENDOR_PREFIXES = new Set([
   'MRP', 'RS', 'INR', 'USD', 'EUR', 'GBP', 'OFF', 'DIS', 'DISC', 'SIZE', 'SZ',
   'QTY', 'SET', 'BOX', 'COD', 'PC', 'PCS', 'PAIR', 'PACK', 'NO', 'SR', 'DAY',
-  'DAYS', 'HR', 'HRS', 'MIN', 'SEC', 'MM', 'CM', 'KG', 'GM', 'ML', 'GB', 'TB',
-  'MB', 'MAH', 'LED', 'USB', 'SKU', 'REF', 'ORD', 'ORDER', 'PIN', 'TEL', 'PH',
-  'MOB', 'WH', 'WA', 'SHIP', 'RATE', 'COST', 'AMT', 'SALE', 'FLAT', 'SAVE',
-  'BUY', 'GET', 'NEW', 'OLD', 'MAX', 'AVG', 'WT', 'LOT', 'AGE', 'PRO', 'AIR',
-  'GEN', 'VER', 'MOD', 'CAT', 'TAG', 'ID',
+  'DAYS', 'HR', 'HRS', 'MIN', 'SEC', 'MM', 'CM', 'KG', 'GM', 'GMS', 'ML', 'GB',
+  'TB', 'MB', 'MAH', 'LED', 'LCD', 'USB', 'SKU', 'REF', 'ORD', 'ORDER', 'PIN',
+  'TEL', 'PH', 'MOB', 'WH', 'WA', 'SHIP', 'RATE', 'COST', 'AMT', 'SALE', 'FLAT',
+  'SAVE', 'BUY', 'GET', 'NEW', 'OLD', 'MAX', 'AVG', 'WT', 'LOT', 'AGE', 'PRO',
+  'AIR', 'GEN', 'VER', 'MOD', 'CAT', 'TAG', 'ID', 'WIDTH', 'WIDE', 'HEIGHT',
+  'HIGH', 'DEPTH', 'DEEP', 'LENGTH', 'LEN', 'WEIGHT', 'WAIST', 'CHEST', 'STRAP',
+  'DIAL', 'CASE', 'BAND', 'SOLE', 'HEEL', 'NECK', 'SEAT', 'DROP', 'MODEL',
+  'STYLE', 'GRADE', 'COLOR', 'ITEM', 'CODE', 'PART', 'STOCK', 'GSM', 'SPF',
+  'UV', 'IP', 'BT', 'HD', 'FHD', 'QHD', 'UHD', 'FPS', 'RPM', 'DPI', 'VOL',
+  'LTR', 'MTR', 'INCH', 'TEMP', 'VOLT', 'WATT', 'AMP', 'HZ', 'RAM', 'ROM',
+  'SIM', 'MP', 'BOX', 'BAG', 'TOP', 'CAP', 'MAP', 'APP', 'API', 'WEB', 'URL',
 ]);
 const TITLE_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'new', 'watch', 'set', 'pack', 'only', 'available', 'stock', 'live', 'video', 'same', 'best', 'quality', 'premium']);
 
-function extractVendorTag(value) {
+function extractVendorTag(value, { strict = false } = {}) {
   const str = String(value || '');
-  VENDOR_TAG_RE.lastIndex = 0;
+  const re = strict ? VENDOR_TAG_TEXT_RE : VENDOR_TAG_SENDER_RE;
+  re.lastIndex = 0;
   let m;
-  while ((m = VENDOR_TAG_RE.exec(str)) !== null) {
+  while ((m = re.exec(str)) !== null) {
     const code = m[1].toUpperCase();
     const prefix = code.split('-')[0];
     if (!NON_VENDOR_PREFIXES.has(prefix)) {
@@ -284,7 +292,7 @@ export function addTextToBatch({ chatJid, chatName, senderName = '', text }) {
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(cleaned);
+    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(cleaned, { strict: true });
   }
   b.texts.push(cleaned);
   if (b.media.some((m) => m.type === 'image') && (cleaned.length >= 60 || PRICE_HINT_RE.test(cleaned))) {
@@ -317,7 +325,7 @@ export function addMediaToBatch({ chatJid, chatName, senderName = '', type, mime
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(caption);
+    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(caption, { strict: true });
   }
   if (hash && b.seenHashes.has(hash)) {
     addLog('info', 'batch', `[#${b.ref}] Skipped duplicate ${type} (${fileName})`);
@@ -508,7 +516,7 @@ async function executeFlush(chatJid, b) {
           b.vendorTag ||
           targetProduct.analysis?.retailer_tag ||
           extractVendorTag(b.senderName) ||
-          extractVendorTag(rawText) ||
+          extractVendorTag(rawText, { strict: true }) ||
           ''
       ).trim();
 
@@ -626,7 +634,7 @@ async function executeFlush(chatJid, b) {
       config.vendorTags?.[b.chatJid] ||
         b.vendorTag ||
         extractVendorTag(b.senderName) ||
-        extractVendorTag(rawText) ||
+        extractVendorTag(rawText, { strict: true }) ||
         ''
     ).trim();
     // Always include the seller/vendor tag inside WooCommerce product tags too (e.g. WTH-065)
