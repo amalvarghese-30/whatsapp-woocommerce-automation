@@ -24,6 +24,22 @@ let stopping = false;
 const knownChats = new Map(); // jid -> { jid, name, isGroup, isCommunity, isCommunityAnnounce, linkedParent, lastSeen }
 const parentByChild = new Map(); // child/announce JID -> linkedParent community JID
 const childrenByParent = new Map(); // parent community JID -> Set of child/announce JIDs
+const droppedGroupLog = new Map(); // jid -> last logged timestamp (avoid spam)
+
+function normalizeChatName(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function linkParentChild(parentJid, childJid) {
+  if (!parentJid || !childJid || parentJid === childJid) return;
+  parentByChild.set(childJid, parentJid);
+  if (!childrenByParent.has(parentJid)) childrenByParent.set(parentJid, new Set());
+  childrenByParent.get(parentJid).add(childJid);
+}
 const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
 const contactNames = new Map(); // jid (or lid) -> saved contact name from phone address book
 let contactsSaveTimer = null;
@@ -76,6 +92,9 @@ function recordContactName(contact) {
   }
   if (changed) scheduleSaveContacts();
 }
+
+let loggedFirstUpsert = false;
+let skippedEmptyCount = 0;
 
 function resolveSenderLabel(msg) {
   const keys = [
@@ -152,9 +171,7 @@ function recordChat(jid, name, meta = {}) {
   const isCommunityAnnounce = meta.isCommunityAnnounce ?? existing?.isCommunityAnnounce ?? false;
   const linkedParent = meta.linkedParent ?? existing?.linkedParent ?? '';
   if (linkedParent) {
-    parentByChild.set(jid, linkedParent);
-    if (!childrenByParent.has(linkedParent)) childrenByParent.set(linkedParent, new Set());
-    childrenByParent.get(linkedParent).add(jid);
+    linkParentChild(linkedParent, jid);
   }
   const changed =
     !existing ||
@@ -188,6 +205,21 @@ function isAllowed(jid) {
       if (config.allowlist.includes(childJid)) return true;
     }
   }
+  // Fallback: match by normalized subject against allowlisted parent Community folders
+  // (handles Communities where WhatsApp omits `linkedParent` in groupFetchAllParticipating).
+  const meta = knownChats.get(jid);
+  if (jid.endsWith('@g.us') && meta?.name) {
+    const norm = normalizeChatName(meta.name);
+    if (norm.length >= 4) {
+      for (const allowedJid of config.allowlist) {
+        const parentMeta = knownChats.get(allowedJid);
+        if (parentMeta?.isCommunity && normalizeChatName(parentMeta.name) === norm) {
+          linkParentChild(allowedJid, jid);
+          return true;
+        }
+      }
+    }
+  }
   return false;
 }
 
@@ -217,15 +249,37 @@ async function refreshGroups() {
   try {
     const groups = await sock.groupFetchAllParticipating();
     let announceCount = 0;
+    const communityByName = new Map();
     for (const [jid, meta] of Object.entries(groups || {})) {
       const isCommunity = Boolean(meta?.isCommunity);
       const isCommunityAnnounce = Boolean(meta?.isCommunityAnnounce);
       const linkedParent = String(meta?.linkedParent || '').trim();
       if (isCommunityAnnounce) announceCount++;
       recordChat(jid, meta?.subject || jid, { isCommunity, isCommunityAnnounce, linkedParent });
+      if (isCommunity && meta?.subject) {
+        const norm = normalizeChatName(meta.subject);
+        if (norm.length >= 4) {
+          if (!communityByName.has(norm)) communityByName.set(norm, []);
+          communityByName.get(norm).push(jid);
+        }
+      }
+    }
+    // Cross-link any Community Announcements channel whose normalized name matches a parent Community
+    // when WhatsApp omitted `linkedParent`.
+    let nameLinked = 0;
+    for (const [jid, meta] of Object.entries(groups || {})) {
+      if (!meta?.isCommunityAnnounce || meta?.linkedParent || !meta?.subject) continue;
+      const norm = normalizeChatName(meta.subject);
+      const parents = communityByName.get(norm);
+      if (parents && parents.length > 0) {
+        for (const pJid of parents) {
+          linkParentChild(pJid, jid);
+          nameLinked++;
+        }
+      }
     }
     emitEvent('chats', getChats());
-    addLog('info', 'wa', `Synced ${Object.keys(groups || {}).length} WhatsApp groups (${announceCount} community announcement channels)`);
+    addLog('info', 'wa', `Synced ${Object.keys(groups || {}).length} WhatsApp groups (${announceCount} community announcement channels${nameLinked ? `, ${nameLinked} linked by name` : ''})`);
   } catch (err) {
     addLog('warn', 'wa', `Could not fetch groups: ${err.message}`);
   }
@@ -358,11 +412,22 @@ export async function startWhatsApp() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (!loggedFirstUpsert) {
+        loggedFirstUpsert = true;
+        const first = (messages || [])[0];
+        addLog('info', 'wa', `First messages.upsert seen: type=${type} count=${(messages || []).length} hasMessage=${Boolean(first?.message)} jid=${first?.key?.remoteJid || 'none'} stub=${first?.messageStubType ?? 'none'}`);
+      }
       if (type !== 'notify' && type !== 'append') return;
 
       for (const msg of messages || []) {
         try {
-          if (!msg?.message) continue;
+          if (!msg?.message) {
+            if (skippedEmptyCount < 5) {
+              skippedEmptyCount++;
+              addLog('warn', 'wa', `Skipped message with empty payload (jid=${msg?.key?.remoteJid || '?'}, stub=${msg?.messageStubType ?? 'none'})`);
+            }
+            continue;
+          }
           const jid = msg.key?.remoteJid;
           if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast')) continue;
 
@@ -371,6 +436,16 @@ export async function startWhatsApp() {
 
           // Enforce strict privacy allowlist first
           if (!isAllowed(jid)) {
+            if (jid.endsWith('@g.us')) {
+              const last = droppedGroupLog.get(jid) || 0;
+              if (Date.now() - last > 30 * 60 * 1000) {
+                droppedGroupLog.set(jid, Date.now());
+                const cm = knownChats.get(jid);
+                if (cm?.isCommunityAnnounce || cm?.isCommunity) {
+                  addLog('info', 'wa', `Skipped non-allowlisted community chat "${cm.name}" (${jid}, announce=${Boolean(cm.isCommunityAnnounce)}, parent=${cm.linkedParent || 'none'})`);
+                }
+              }
+            }
             if (chatChanged) scheduleChatsEmit();
             continue;
           }

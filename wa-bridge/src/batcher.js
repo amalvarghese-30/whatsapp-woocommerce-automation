@@ -12,6 +12,7 @@ const PRODUCT_INDEX_FILE = path.join(DATA_DIR, 'product_index.json');
 const TITLE_MATCH_WINDOW_MS = 48 * 60 * 60 * 1000; // 48 hours
 const LATE_ATTACH_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const PRICE_HINT_RE = /(?:₹|rs\.?|inr|\/\-|\bprice\b|\bmrp\b|\brate\b)\s*[:=\-]?\s*\d{2,}/i;
+const GREETING_POST_RE = /\b(happy new year|happy diwali|happy holi|merry christmas|eid mubarak|ramadan mubarak|jumma mubarak|happy independence day|happy republic day|good morning|good night|good evening|good afternoon|festival greetings|wishing you)\b/i;
 const VENDOR_TAG_RE = /\b([A-Z]{2,5}-\d{2,5})\b/i;
 const TITLE_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'new', 'watch', 'set', 'pack', 'only', 'available', 'stock', 'live', 'video', 'same', 'best', 'quality', 'premium']);
 
@@ -397,6 +398,22 @@ async function executeFlush(chatJid, b) {
 
   try {
     addLog('info', 'batch', `Flushing #${b.ref} (${imagesCount} img, ${videosCount} vid, ${b.texts.length} text)`);
+
+    // Skip obvious festival/greeting posts with no price so they never publish as products
+    if (rawText.trim() && !PRICE_HINT_RE.test(rawText) && GREETING_POST_RE.test(rawText)) {
+      addLog('info', 'batch', `Skipped greeting/festival post #${b.ref} from "${b.chatName}"`);
+      record.status = 'SKIPPED_GREETING';
+      history.unshift(record);
+      if (history.length > MAX_HISTORY) history.pop();
+      if (batches.get(chatJid) === b) batches.delete(chatJid);
+      try {
+        fs.rmSync(b.dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
+      }
+      broadcast();
+      return record;
+    }
 
     // Pre-run AI when we have text so title-based matching works even hours later or across groups
     const analysis = rawText.trim()
