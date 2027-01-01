@@ -182,16 +182,37 @@ final class ListTable extends WP_List_Table
         if ($media === null) {
             return '';
         }
+        $name = (string) ($media['name'] ?? 'media');
         $mime = trim((string) ($media['mime'] ?? ''));
-        $payload = preg_replace('/\s+/', '', (string) ($media['payload'] ?? ''));
-        if ($mime === '' || $payload === '' || preg_match('#^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$#', $mime) !== 1) {
+
+        // Fast path: already-published WooCommerce attachment thumbnail URL
+        $attachmentId = (int) ($media['attachment_id'] ?? 0);
+        if ($attachmentId > 0 && function_exists('wp_get_attachment_image_url')) {
+            $url = wp_get_attachment_image_url($attachmentId, 'thumbnail');
+            if (is_string($url) && $url !== '') {
+                return '<img class="wa-cms-thumb" src="' . esc_url($url) . '" alt="' . esc_attr($name) . '" title="' . esc_attr($name) . '" loading="lazy" />';
+            }
+        }
+
+        // For videos without a thumbnail, show a lightweight badge instead of inlining huge MP4 base64
+        if (str_starts_with($mime, 'video/')) {
+            return '<span class="wa-cms-chip" title="' . esc_attr($name) . '">🎥</span>';
+        }
+
+        $rawPayload = (string) ($media['payload'] ?? '');
+        if ($rawPayload === '' && class_exists(MediaStorage::class)) {
+            $rawPayload = MediaStorage::readBase64($media);
+        } elseif ($rawPayload !== '' && str_starts_with($rawPayload, 'file:') && class_exists(MediaStorage::class)) {
+            $rawPayload = MediaStorage::readBase64($media);
+        }
+        $payload = preg_replace('/\s+/', '', $rawPayload) ?? '';
+        if ($mime === '' || $payload === '' || strlen($payload) > 2500000 || preg_match('#^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$#', $mime) !== 1) {
             return '';
         }
         if (base64_decode($payload, true) === false) {
             return '';
         }
         $src = 'data:' . $mime . ';base64,' . $payload;
-        $name = (string) ($media['name'] ?? 'media');
 
         if (str_starts_with($mime, 'image/')) {
             return '<img class="wa-cms-thumb" src="' . esc_attr($src) . '" alt="' . esc_attr($name) . '" title="' . esc_attr($name) . '" loading="lazy" />';

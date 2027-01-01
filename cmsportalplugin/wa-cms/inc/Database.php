@@ -538,11 +538,11 @@ final class Database
             'thumb' => [$ref, 'video_thumb'],
         ];
         foreach ($queries as $slot => $where) {
-            $sql = 'SELECT name, mime, payload FROM ' . $table . ' WHERE ref = %s AND (' . $where . ') ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1';
+            $sql = 'SELECT id, name, mime, payload, attachment_id FROM ' . $table . ' WHERE ref = %s AND (' . $where . ') ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1';
             $row = $wpdb->get_row($wpdb->prepare($sql, $params[$slot]), ARRAY_A);
             if (!is_array($row)) {
                 $row = $wpdb->get_row($wpdb->prepare(
-                    'SELECT name, mime, payload FROM ' . $table . ' WHERE ref = %s AND type = %s ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1',
+                    'SELECT id, name, mime, payload, attachment_id FROM ' . $table . ' WHERE ref = %s AND type = %s ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1',
                     $ref,
                     $slot === 'image' ? 'image' : ($slot === 'video' ? 'video' : 'video_thumb')
                 ), ARRAY_A);
