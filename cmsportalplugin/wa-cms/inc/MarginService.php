@@ -51,6 +51,11 @@ final class MarginService
             return self::result((int) $winner['margin'], (string) $winner['source'], (string) $winner['label'], $price, $conflicts);
         }
 
+        // Any regular men's (69) or ladies (100) watch priced at ₹4,000+ is treated as a Designer Watch (₹2,000 margin).
+        if (in_array($categoryId, [69, 100], true) && $price >= 4000.0) {
+            return self::result(2000, self::CATEGORY, 'Designer Watch (≥ ₹4,000)', $price, $conflicts);
+        }
+
         $sheetMargin = MarginCalculator::forCategoryId($categoryId);
         if ($sheetMargin !== null && $sheetMargin > 0) {
             return self::result($sheetMargin, self::CATEGORY, 'Category ID ' . $categoryId, $price, $conflicts);

@@ -310,11 +310,20 @@ export async function analyzeProduct({ rawText, mediaCount = 0 }) {
       throw new Error('gateway response was not valid JSON');
     }
 
-    const matchedCat = resolveCategory(parsed, categories);
+    let matchedCat = resolveCategory(parsed, categories);
     // Prices are echoed only from the supplier text (matching Analyzer.php lines 500-506):
     // never let AI invent a price if none was supplied, and leave sale_price empty so Woo's
     // MarginService applies MRP = base * 3 and Sale = base + margin consistently.
     const price = detectedPrice ? String(detectedPrice).replace(/[^\d.]/g, '') : '';
+    const priceNum = Number(price || 0);
+    // Any regular men's/ladies watch priced at ₹4,000+ is automatically promoted to Designer Watches (₹2,000 margin).
+    if (priceNum >= 4000 && (matchedCat.id === 69 || matchedCat.id === 100)) {
+      const targetId = matchedCat.id === 100 || parsed.audience === 'women' ? 1157 : 785;
+      const designerCat = categories.find((c) => Number(c.id) === targetId);
+      if (designerCat) {
+        matchedCat = designerCat;
+      }
+    }
     const formattedDesc = cleanDescription(String(parsed.description || '').trim() || exactText);
     const shortDesc = cleanDescription(String(parsed.short_description || '').trim() || formattedDesc.slice(0, 160));
 
