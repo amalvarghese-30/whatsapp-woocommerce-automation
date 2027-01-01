@@ -316,8 +316,8 @@ export async function analyzeProduct({ rawText, mediaCount = 0 }) {
     // MarginService applies MRP = base * 3 and Sale = base + margin consistently.
     const price = detectedPrice ? String(detectedPrice).replace(/[^\d.]/g, '') : '';
     const priceNum = Number(price || 0);
-    // Any regular men's/ladies watch priced at ₹4,000+ is automatically promoted to Designer Watches (₹2,000 margin).
-    if (priceNum >= 4000 && (matchedCat.id === 69 || matchedCat.id === 100)) {
+    // Any regular men's/ladies watch priced above ₹5,000 is automatically promoted to Designer Watches (₹2,000 margin).
+    if (priceNum > 5000 && (matchedCat.id === 69 || matchedCat.id === 100)) {
       const targetId = matchedCat.id === 100 || parsed.audience === 'women' ? 1157 : 785;
       const designerCat = categories.find((c) => Number(c.id) === targetId);
       if (designerCat) {
