@@ -292,7 +292,7 @@ export function addTextToBatch({ chatJid, chatName, senderName = '', text }) {
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(cleaned, { strict: true });
+    b.vendorTag = extractVendorTag(senderName);
   }
   b.texts.push(cleaned);
   if (b.media.some((m) => m.type === 'image') && (cleaned.length >= 60 || PRICE_HINT_RE.test(cleaned))) {
@@ -325,7 +325,7 @@ export function addMediaToBatch({ chatJid, chatName, senderName = '', type, mime
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName) || extractVendorTag(caption, { strict: true });
+    b.vendorTag = extractVendorTag(senderName);
   }
   if (hash && b.seenHashes.has(hash)) {
     addLog('info', 'batch', `[#${b.ref}] Skipped duplicate ${type} (${fileName})`);
@@ -516,7 +516,6 @@ async function executeFlush(chatJid, b) {
           b.vendorTag ||
           targetProduct.analysis?.retailer_tag ||
           extractVendorTag(b.senderName) ||
-          extractVendorTag(rawText, { strict: true }) ||
           ''
       ).trim();
 
@@ -634,7 +633,6 @@ async function executeFlush(chatJid, b) {
       config.vendorTags?.[b.chatJid] ||
         b.vendorTag ||
         extractVendorTag(b.senderName) ||
-        extractVendorTag(rawText, { strict: true }) ||
         ''
     ).trim();
     // Always include the seller/vendor tag inside WooCommerce product tags too (e.g. WTH-065)
