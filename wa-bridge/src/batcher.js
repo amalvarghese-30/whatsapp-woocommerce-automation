@@ -5,6 +5,7 @@ import { addLog, emitEvent } from './logger.js';
 import { analyzeProduct } from './ai.js';
 import { generateRef, pushBatchToCms, uploadMediaItem } from './cmsClient.js';
 import { sendTelegramSummary, sendTelegramText } from './telegram.js';
+import { lookupVendorTagByName } from './vendorDirectory.js';
 
 const batches = new Map(); // chatJid -> batch
 const lastSentByChat = new Map(); // chatJid -> { ref, chatName, rawText, analysis, imagesCount, videosCount, sentAt }
@@ -292,7 +293,7 @@ export function addTextToBatch({ chatJid, chatName, senderName = '', text }) {
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName);
+    b.vendorTag = extractVendorTag(senderName) || lookupVendorTagByName(senderName) || lookupVendorTagByName(b.chatName);
   }
   b.texts.push(cleaned);
   if (b.media.some((m) => m.type === 'image') && (cleaned.length >= 60 || PRICE_HINT_RE.test(cleaned))) {
@@ -325,7 +326,7 @@ export function addMediaToBatch({ chatJid, chatName, senderName = '', type, mime
   const b = ensureBatch(chatJid, chatName);
   if (senderName && !b.senderName) b.senderName = senderName;
   if (!b.vendorTag) {
-    b.vendorTag = extractVendorTag(senderName);
+    b.vendorTag = extractVendorTag(senderName) || lookupVendorTagByName(senderName) || lookupVendorTagByName(b.chatName);
   }
   if (hash && b.seenHashes.has(hash)) {
     addLog('info', 'batch', `[#${b.ref}] Skipped duplicate ${type} (${fileName})`);
@@ -516,6 +517,8 @@ async function executeFlush(chatJid, b) {
           b.vendorTag ||
           targetProduct.analysis?.retailer_tag ||
           extractVendorTag(b.senderName) ||
+          lookupVendorTagByName(b.senderName) ||
+          lookupVendorTagByName(b.chatName) ||
           ''
       ).trim();
 
@@ -633,6 +636,8 @@ async function executeFlush(chatJid, b) {
       config.vendorTags?.[b.chatJid] ||
         b.vendorTag ||
         extractVendorTag(b.senderName) ||
+        lookupVendorTagByName(b.senderName) ||
+        lookupVendorTagByName(b.chatName) ||
         ''
     ).trim();
     // Always include the seller/vendor tag inside WooCommerce product tags too (e.g. WTH-065)
